@@ -89,9 +89,9 @@ def shop_links(query: str) -> str:
     label = esc((query or "").strip()[:50] or "جستجو")
     body = (
         f"برای «{label}»\n\n"
-        f"🔎 <a href=\"https://torob.com/search/?query={q}\">ترب</a>"
+        f"🛍 <a href=\"https://www.digikala.com/search/?q={q}\">دیجی‌کالا</a>"
         f"  ·  "
-        f"🛍 <a href=\"https://www.digikala.com/search/?q={q}\">دیجی‌کالا</a>\n\n"
+        f"🔎 <a href=\"https://torob.com/search/?query={q}\">ترب</a>\n\n"
         "<i>برای قیمت لحظه‌ای روی لینک بزن</i>"
     )
     return card("🛒 خرید", body)
@@ -116,9 +116,9 @@ def shop_fallback(query: str = "", *, reason: str = "") -> str:
         f"برای «{label}» نتیجهٔ قابل‌اعتماد و داخل بودجه "
         f"از منابع زنده پیدا نشد.{reason_bit}\n\n"
         "قیمت حدسی ارائه نمی‌کنم.\n\n"
-        f"🔎 <a href=\"https://torob.com/search/?query={quote(q)}\">ترب</a>"
-        f"  ·  "
         f"🛍 <a href=\"https://www.digikala.com/search/?q={quote(q)}\">دیجی‌کالا</a>"
+        f"  ·  "
+        f"🔎 <a href=\"https://torob.com/search/?query={quote(q)}\">ترب</a>"
     )
     return card("🛒 خرید", body)
 
@@ -192,8 +192,8 @@ def kb_shop(query: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         [
             [
-                InlineKeyboardButton("ترب", url=f"https://torob.com/search/?query={q}"),
                 InlineKeyboardButton("دیجی‌کالا", url=f"https://www.digikala.com/search/?q={q}"),
+                InlineKeyboardButton("ترب", url=f"https://torob.com/search/?query={q}"),
             ]
         ]
     )
