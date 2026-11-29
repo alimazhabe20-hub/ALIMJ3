@@ -264,10 +264,17 @@ def _circuit_record_success(source: str) -> None:
 def _circuit_record_failure(source: str) -> None:
     fails, _ = _CIRCUIT.get(source, (0, 0.0))
     fails += 1
-    open_until = time.time() + CIRCUIT_COOLDOWN if fails >= CIRCUIT_FAIL_THRESHOLD else 0.0
+    # دیجی‌کالا از خارج ایران ناپایدار است: آستانه بالاتر، کول‌داون کوتاه‌تر
+    if source in ("digikala", "digikala_html"):
+        threshold = max(CIRCUIT_FAIL_THRESHOLD, 10)
+        cooldown = 20
+    else:
+        threshold = CIRCUIT_FAIL_THRESHOLD
+        cooldown = CIRCUIT_COOLDOWN
+    open_until = time.time() + cooldown if fails >= threshold else 0.0
     _CIRCUIT[source] = (fails, open_until)
     if open_until:
-        logger.warning("shopping circuit OPEN for %s (%d fails)", source, fails)
+        logger.warning("shopping circuit OPEN for %s (%d fails, cooldown=%ss)", source, fails, cooldown)
 
 
 # ---------------------------------------------------------------------------
