@@ -44,7 +44,7 @@ def _digikala_product_url(item: dict) -> str:
             return ""
         return s
 
-    for key in ("url", "url_code", "page_url", "product_url"):
+    for key in ("url", "url_code", "page_url", "product_url", "web_url"):
         link = _from_value(item.get(key))
         if link:
             break
@@ -85,8 +85,14 @@ def _extract_price_from_item(item: dict) -> int | None:
             candidates.append((value, toman))
 
     # Explicit Toman fields take priority over ambiguous numeric fields.
-    for key in ("price_toman", "selling_price_toman", "min_price_toman"):
+    for key in (
+        "price_toman", "selling_price_toman", "selling_price_tooman",
+        "min_price_toman", "rrp_price_tooman",
+    ):
         add(item.get(key), True)
+
+    for key in ("selling_price_rial", "price_rial", "min_price_rial"):
+        add(item.get(key), False)
 
     add(item.get("selling_price"))
     price_obj = item.get("price") if isinstance(item.get("price"), dict) else {}
@@ -467,13 +473,18 @@ async def _digikala_html_fallback(query: str, max_price: int, limit: int) -> lis
 
 async def _direct_digikala(query: str, max_price: int, limit: int) -> list[dict]:
     if _circuit_is_open("digikala"):
-        # حتی اگر circuit باز است، HTML fallback را امتحان کن
         return await _digikala_html_fallback(query, max_price, limit)
 
     async def _do() -> list[dict]:
+        endpoints = (
+            "https://api.digikala.com/v1/search/text-lenz/",
+            "https://api.digikala.com/v3/search/",
+            "https://api.digikala.com/v1/search/",
+        )
+        last_error = ""
         async with _SEARCH_SEM:
             async with httpx.AsyncClient(
-                timeout=httpx.Timeout(12.0, connect=5.0, pool=4.0),
+                timeout=httpx.Timeout(10.0, connect=4.0, pool=3.0),
                 follow_redirects=True,
                 headers={
                     "User-Agent": UA,
@@ -484,57 +495,41 @@ async def _direct_digikala(query: str, max_price: int, limit: int) -> list[dict]
                     "X-Requested-With": "XMLHttpRequest",
                 },
             ) as client:
-                params: dict[str, Any] = {"q": query, "page": 1}
-                if any(
-                    k in query.lower()
-                    for k in (
-                        "گوشی", "موبایل", "شیائومی", "xiaomi", "سامسونگ",
-                        "آیفون", "iphone", "poco", "redmi",
+                for endpoint in endpoints:
+                    try:
+                        r = await client.get(endpoint, params={"q": query, "page": 1})
+                    except (httpx.TimeoutException, httpx.TransportError) as exc:
+                        last_error = f"{type(exc).__name__}: {str(exc)[:160]}"
+                        logger.warning("digikala endpoint transport failure endpoint=%s error=%s",
+                                       endpoint, last_error)
+                        continue
+                    logger.info(
+                        "digikala endpoint response endpoint=%s status=%s bytes=%d type=%s",
+                        endpoint, r.status_code, len(r.content),
+                        r.headers.get("content-type", ""),
                     )
-                ):
-                    params["has_selling_stock"] = 1
-                r = await client.get(
-                    "https://api.digikala.com/v1/search/",
-                    params=params,
-                )
-        if r.status_code >= 400:
-            raise RuntimeError(f"digikala API status={r.status_code}")
-        logger.info(
-            "digikala API fetched status=%s bytes=%d type=%s url=%s",
-            r.status_code, len(r.content), r.headers.get("content-type", ""),
-            str(r.url)[:180],
-        )
-        try:
-            data = r.json()
-        except Exception as exc:
-            preview = re.sub(r"\s+", " ", r.text[:240])
-            logger.warning(
-                "digikala API invalid JSON type=%s preview=%r",
-                r.headers.get("content-type", ""), preview,
-            )
-            raise RuntimeError(
-                f"digikala API invalid JSON ({r.headers.get('content-type', '')})"
-            ) from exc
-        candidates = _collect_product_candidates(data, 120)
-        out = _rows_from_payload(data, query, max_price, limit)
-        if not out:
-            logger.warning(
-                "digikala API parsed zero products status=%s bytes=%d candidates=%d "
-                "top_keys=%s sample_keys=%s",
-                r.status_code, len(r.content), len(candidates),
-                list(data.keys())[:20] if isinstance(data, dict) else type(data).__name__,
-                list(candidates[0].keys())[:30] if candidates else "-",
-            )
-        if out:
-            _STATS["direct_ok"] += 1
-        return out
+                    if r.status_code >= 400:
+                        last_error = f"HTTP {r.status_code} at {endpoint}"
+                        continue
+                    try:
+                        payload = r.json()
+                    except Exception as exc:
+                        last_error = f"invalid JSON at {endpoint}: {type(exc).__name__}"
+                        continue
+                    candidates = _collect_product_candidates(payload, max(120, limit * 12))
+                    rows = _rows_from_payload(payload, query, max_price, limit)
+                    logger.info("digikala endpoint parsed endpoint=%s candidates=%d rows=%d",
+                                endpoint, len(candidates), len(rows))
+                    if rows:
+                        _STATS["direct_ok"] += 1
+                        return rows
+                    last_error = f"zero product rows at {endpoint}"
+        raise RuntimeError(f"all Digikala search endpoints failed: {last_error or 'no response'}")
 
-    result = await _with_retry(_do, source="digikala", max_attempts=2, base_delay=0.4)
+    result = await _with_retry(_do, source="digikala", max_attempts=1)
     rows = result if isinstance(result, list) else []
     if not rows:
-        logger.warning(
-            "digikala API unavailable_or_empty q=%r; switching to HTML fallback",
-            query[:60],
-        )
+        logger.warning("digikala API endpoints empty/unavailable q=%r; switching to HTML fallback",
+                       query[:60])
         rows = await _digikala_html_fallback(query, max_price, limit)
     return rows
