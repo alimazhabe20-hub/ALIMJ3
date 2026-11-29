@@ -518,6 +518,13 @@ async def _direct_digikala(query: str, max_price: int, limit: int) -> list[dict]
                         continue
                     candidates = _collect_product_candidates(payload, max(120, limit * 12))
                     rows = _rows_from_payload(payload, query, max_price, limit)
+                    if not rows:
+                        try:
+                            preview = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))[:2400]
+                        except Exception:
+                            preview = repr(payload)[:2400]
+                        logger.warning("digikala endpoint empty payload endpoint=%s query=%r candidates=%d preview=%s",
+                                       endpoint, query[:50], len(candidates), preview)
                     logger.info("digikala endpoint parsed endpoint=%s candidates=%d rows=%d",
                                 endpoint, len(candidates), len(rows))
                     if rows:
