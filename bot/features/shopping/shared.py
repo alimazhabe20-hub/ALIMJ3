@@ -302,7 +302,13 @@ async def _with_retry(
             _STATS["errors"] += 1
             if attempt >= max_attempts:
                 _circuit_record_failure(source)
-                logger.debug("shopping %s failed after %d attempts: %s", source, attempt, exc)
+                if source in ("digikala", "digikala_html"):
+                    logger.warning(
+                        "shopping %s failed after %d attempts: %s: %s",
+                        source, attempt, type(exc).__name__, str(exc)[:500],
+                    )
+                else:
+                    logger.debug("shopping %s failed after %d attempts: %s", source, attempt, exc)
                 break
             delay = base_delay * (2 ** (attempt - 1)) + random.uniform(0, 0.35)
             await asyncio.sleep(delay)
