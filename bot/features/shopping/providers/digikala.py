@@ -69,36 +69,48 @@ def _digikala_product_url(item: dict) -> str:
 
 
 def _extract_price_from_item(item: dict) -> int | None:
-    """استخراج قیمت تومان از ساختارهای مختلف API / NEXT_DATA دیجی‌کالا."""
+    """Extract a real selling price from Digikala API/NEXT_DATA variants.
+
+    Digikala price fields are commonly Rial, while explicitly named *_toman
+    fields are Toman. Prefer selling price over list/RRP price.
+    """
     if not isinstance(item, dict):
         return None
     title = str(item.get("title_fa") or item.get("title") or item.get("name") or "")
-    rial = None
-    paths = (
-        lambda i: i.get("selling_price"),
-        lambda i: i.get("price") if not isinstance(i.get("price"), dict) else None,
-        lambda i: (i.get("price") or {}).get("selling_price") if isinstance(i.get("price"), dict) else None,
-        lambda i: ((i.get("default_variant") or {}).get("price") or {}).get("selling_price"),
-        lambda i: ((i.get("default_variant") or {}).get("price") or {}).get("rrp_price"),
-        lambda i: (i.get("price") or {}).get("rrp_price") if isinstance(i.get("price"), dict) else None,
-        lambda i: i.get("min_price"),
-        lambda i: i.get("price_toman"),
-    )
-    for path in paths:
-        try:
-            val = path(item)
-        except Exception:
-            val = None
-        rial = _parse_price(val)
-        if rial:
-            break
-    if not rial:
-        return None
-    # API دیجی‌کالا معمولاً ریال می‌دهد؛ اعداد خیلی بزرگ را به تومان تبدیل کن
-    price = rial
-    if rial >= 50_000_000:  # تقریباً همیشه ریال است
-        price = rial // 10
-    return _normalize_market_price(price, title)
+    candidates: list[tuple[Any, bool]] = []  # (value, explicitly_toman)
+
+    def add(value: Any, toman: bool = False) -> None:
+        if value not in (None, "", 0, "0"):
+            candidates.append((value, toman))
+
+    add(item.get("price_toman"), True)
+    add(item.get("selling_price"))
+    add(item.get("price")) if not isinstance(item.get("price"), dict) else None
+    price_obj = item.get("price") if isinstance(item.get("price"), dict) else {}
+    add(price_obj.get("selling_price"))
+    add(price_obj.get("price"))
+    variant = item.get("default_variant") if isinstance(item.get("default_variant"), dict) else {}
+    variant_price = variant.get("price") if isinstance(variant.get("price"), dict) else {}
+    add(variant_price.get("selling_price"))
+    add(variant_price.get("price"))
+    # RRP is only a last resort; it can be stale or not the checkout price.
+    add(variant_price.get("rrp_price"))
+    add(price_obj.get("rrp_price"))
+    add(item.get("min_price"))
+
+    for raw, explicitly_toman in candidates:
+        value = _parse_price(raw)
+        if not value:
+            continue
+        # Digikala API selling_price/rrp_price are Rial (not Toman),
+        # including inexpensive products below 5M Toman. Only the
+        # explicitly named price_toman field is already in Toman.
+        if not explicitly_toman:
+            value //= 10
+        normalized = _normalize_market_price(value, title)
+        if normalized:
+            return normalized
+    return None
 
 
 def _item_to_row(item: dict, query: str, max_price: int) -> dict | None:
@@ -241,7 +253,7 @@ def _parse_html_cards(soup: BeautifulSoup, query: str, max_price: int, limit: in
             text = parent.get_text(" ", strip=True)
             # عددهای بزرگ با تومان
             for m in re.finditer(
-                r"([0-9۰-۹]{1,3}(?:[,٬][0-9۰-۹]{3}){1,4})\s*(?:تومان|تومن)?",
+                r"([0-9۰-۹٠-٩]{1,3}(?:(?:[,٬،]\s*)?[0-9۰-۹٠-٩]{3}){1,4})\s*(?:تومان|تومن)?",
                 text,
             ):
                 p = _normalize_market_price(m.group(1), title)
