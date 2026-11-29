@@ -471,167 +471,226 @@ async def _digikala_html_fallback(query: str, max_price: int, limit: int) -> lis
     return result if isinstance(result, list) else []
 
 
-async def _direct_digikala(query: str, max_price: int, limit: int) -> list[dict]:
-    """Search Digikala through autocomplete -> category Search API v2.
+async def _digikala_mcp_fallback(query: str, max_price: int, limit: int) -> list[dict]:
+    """Fallback via a public read-only adapter for Digikala's live catalogue.
 
-    Text-Lenz is a separate semantic endpoint and explicitly returns no
-    products for queries marked as ineligible.  It must not be used as the
-    only/general product-search route.
+    Native Digikala category/autocomplete routes can be unavailable from some
+    hosting regions. This adapter still queries Digikala and returns its
+    product URLs; it is only used after native API routes fail.
     """
+    endpoint = "https://digikala-mcp.mmdju.workers.dev/mcp"
+    arguments: dict[str, Any] = {"query": query, "limit": max(1, min(int(limit or 10), 30))}
+    if max_price:
+        arguments["max_price_toman"] = int(max_price)
+    request_body = {
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "search_digikala", "arguments": arguments},
+    }
+
+    def decode_response(response: httpx.Response) -> Any:
+        raw = response.text.strip()
+        if not raw:
+            return None
+        try:
+            return response.json()
+        except Exception:
+            for line in raw.splitlines():
+                line = line.strip()
+                if line.startswith("data:"):
+                    value = line[5:].strip()
+                    if value and value != "[DONE]":
+                        try:
+                            return json.loads(value)
+                        except Exception:
+                            pass
+        return None
+
+    def extract_payload(envelope: Any) -> Any:
+        if not isinstance(envelope, dict):
+            return envelope
+        result = envelope.get("result")
+        if not isinstance(result, dict):
+            return envelope
+        if result.get("isError"):
+            raise RuntimeError("Digikala adapter returned an MCP error")
+        structured = result.get("structuredContent")
+        if isinstance(structured, (dict, list)):
+            return structured
+        blocks = result.get("content")
+        if isinstance(blocks, list):
+            for block in blocks:
+                if not isinstance(block, dict) or not isinstance(block.get("text"), str):
+                    continue
+                value = block["text"].strip()
+                try:
+                    return json.loads(value)
+                except Exception:
+                    first, last = value.find("{"), value.rfind("}")
+                    if first >= 0 and last > first:
+                        try:
+                            return json.loads(value[first:last + 1])
+                        except Exception:
+                            continue
+        return result
+
+    def find_items(payload: Any) -> list[dict]:
+        if isinstance(payload, list):
+            return [item for item in payload if isinstance(item, dict)]
+        if not isinstance(payload, dict):
+            return []
+        for key in ("items", "products", "results", "data"):
+            value = payload.get(key)
+            if isinstance(value, list):
+                rows = [item for item in value if isinstance(item, dict)]
+                if rows:
+                    return rows
+            elif isinstance(value, dict):
+                rows = find_items(value)
+                if rows:
+                    return rows
+        return []
+
+    try:
+        async with _SEARCH_SEM:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(22.0, connect=7.0, pool=4.0),
+                follow_redirects=True,
+                headers={
+                    "User-Agent": UA,
+                    "Accept": "application/json, text/event-stream",
+                    "Content-Type": "application/json",
+                },
+            ) as client:
+                response = await client.post(endpoint, json=request_body)
+        logger.info("digikala adapter response status=%s bytes=%d type=%s",
+                    response.status_code, len(response.content),
+                    response.headers.get("content-type", ""))
+        response.raise_for_status()
+        payload = extract_payload(decode_response(response))
+        rows: list[dict] = []
+        seen: set[str] = set()
+        for item in find_items(payload):
+            title = str(item.get("title") or item.get("title_fa") or item.get("name") or "").strip()
+            raw_price = item.get("price_toman")
+            if raw_price in (None, ""):
+                raw_price = item.get("selling_price_tooman")
+            if raw_price in (None, ""):
+                raw_price = item.get("price")
+            price = _parse_price(raw_price)
+            if not title or len(title) < 3 or not price:
+                continue
+            # Adapter price fields are explicitly in Toman; never divide by 10.
+            price = _normalize_market_price(price, title)
+            if not price or (max_price and price > max_price):
+                continue
+            if _is_used_listing(title) and not _wants_used(query):
+                continue
+            url = str(item.get("url") or item.get("product_url") or "").strip()
+            if not url:
+                pid = item.get("id") or item.get("product_id")
+                if pid:
+                    url = f"https://www.digikala.com/product/dkp-{pid}/"
+            elif url.startswith("/"):
+                url = "https://www.digikala.com" + url
+            if "digikala.com/product/" not in url:
+                continue
+            url = url.split("?")[0].rstrip("/") + "/"
+            if url in seen:
+                continue
+            seen.add(url)
+            rows.append({
+                "title": title, "url": url, "price": price,
+                "seller": "دیجی‌کالا", "source": "دیجی‌کالا",
+                "availability": _normalize_availability(
+                    str(item.get("status") or ("marketable" if item.get("in_stock", True) else "unavailable"))
+                ),
+                "_verified_direct": True,
+            })
+            if len(rows) >= limit:
+                break
+        if rows:
+            _STATS["direct_ok"] += 1
+            logger.info("digikala adapter hit q=%r n=%d", query[:50], len(rows))
+            return rows
+        logger.warning("digikala adapter returned no usable products q=%r", query[:50])
+    except Exception as exc:
+        logger.warning("digikala adapter failed q=%r error=%s: %s",
+                       query[:50], type(exc).__name__, str(exc)[:220])
+    return []
+
+
+async def _direct_digikala(query: str, max_price: int, limit: int) -> list[dict]:
     if _circuit_is_open("digikala"):
         return await _digikala_html_fallback(query, max_price, limit)
 
     async def _do() -> list[dict]:
-        autocomplete_url = "https://api.digikala.com/v1/autocomplete/"
-        text_lenz_url = "https://api.digikala.com/v1/search/text-lenz/"
-        headers = {
-            "User-Agent": UA,
-            "Accept": "application/json, text/plain, */*",
-            "Accept-Language": "fa-IR,fa;q=0.9,en;q=0.7",
-            "Referer": "https://www.digikala.com/",
-            "Origin": "https://www.digikala.com",
-            "X-Requested-With": "XMLHttpRequest",
-        }
-        found_rows: list[dict] = []
-        seen_urls: set[str] = set()
-        last_error = "autocomplete did not return categories"
-
+        endpoints = (
+            "https://api.digikala.com/v1/search/text-lenz/",
+            "https://api.digikala.com/v3/search/",
+            "https://api.digikala.com/v1/search/",
+        )
+        last_error = ""
         async with _SEARCH_SEM:
             async with httpx.AsyncClient(
-                timeout=httpx.Timeout(12.0, connect=5.0, pool=4.0),
+                timeout=httpx.Timeout(10.0, connect=4.0, pool=3.0),
                 follow_redirects=True,
-                headers=headers,
+                headers={
+                    "User-Agent": UA,
+                    "Accept": "application/json, text/plain, */*",
+                    "Accept-Language": "fa-IR,fa;q=0.9,en;q=0.7",
+                    "Referer": "https://www.digikala.com/",
+                    "Origin": "https://www.digikala.com",
+                    "X-Requested-With": "XMLHttpRequest",
+                },
             ) as client:
-                # Step 1: discover relevant category IDs and optimized keywords.
-                try:
-                    response = await client.get(autocomplete_url, params={"q": query})
-                    logger.info(
-                        "digikala autocomplete response status=%s bytes=%d type=%s",
-                        response.status_code, len(response.content),
-                        response.headers.get("content-type", ""),
-                    )
-                    response.raise_for_status()
-                    autocomplete = response.json()
-                except (httpx.HTTPError, ValueError) as exc:
-                    autocomplete = {}
-                    last_error = f"autocomplete {type(exc).__name__}: {str(exc)[:140]}"
-                    logger.warning("digikala autocomplete failed q=%r error=%s", query[:50], last_error)
-
-                data = autocomplete.get("data", {}) if isinstance(autocomplete, dict) else {}
-                if not isinstance(data, dict):
-                    data = {}
-
-                optimized_keywords: list[str] = []
-                auto_items = data.get("auto_complete", [])
-                if isinstance(auto_items, list):
-                    for item in auto_items:
-                        if not isinstance(item, dict):
-                            continue
-                        keyword = str(item.get("keyword") or "").strip()
-                        if keyword and keyword not in optimized_keywords:
-                            optimized_keywords.append(keyword)
-
-                category_pairs: list[tuple[str, str]] = []
-                seen_pairs: set[tuple[str, str]] = set()
-                categories = data.get("categories", [])
-                if isinstance(categories, list):
-                    for entry in categories:
-                        if not isinstance(entry, dict):
-                            continue
-                        category = entry.get("category")
-                        if not isinstance(category, dict):
-                            continue
-                        category_id = category.get("id")
-                        if category_id in (None, ""):
-                            continue
-                        keyword = str(entry.get("keyword") or "").strip() or query
-                        pair = (str(category_id), keyword)
-                        if pair not in seen_pairs:
-                            seen_pairs.add(pair)
-                            category_pairs.append(pair)
-
-                # The autocomplete response may contain categories but no
-                # keyword attached to a category. Try its suggested terms too.
-                if category_pairs and optimized_keywords:
-                    expanded: list[tuple[str, str]] = []
-                    for category_id, category_keyword in category_pairs[:4]:
-                        for keyword in (category_keyword, *optimized_keywords[:2], query):
-                            keyword = str(keyword or "").strip()
-                            pair = (category_id, keyword)
-                            if keyword and pair not in {x for x in expanded}:
-                                expanded.append(pair)
-                    category_pairs = expanded
-
-                # Step 2: category-specific Search API v2.
-                # The public endpoint requires the category ID in the path;
-                # /v1/search/ and /v3/search/ are not valid general routes.
-                for category_id, keyword in category_pairs[:8]:
-                    endpoint = f"https://api.digikala.com/v2/category/{category_id}/"
+                for endpoint in endpoints:
                     try:
-                        result = await client.get(
-                            endpoint,
-                            params={"q": keyword, "page": 1, "sort": 1},
-                        )
-                        logger.info(
-                            "digikala category response category=%s q=%r status=%s bytes=%d",
-                            category_id, keyword[:40], result.status_code, len(result.content),
-                        )
-                        if result.status_code >= 400:
-                            last_error = f"HTTP {result.status_code} at category {category_id}"
-                            continue
-                        payload = result.json()
-                    except (httpx.HTTPError, ValueError) as exc:
-                        last_error = f"category {category_id} {type(exc).__name__}: {str(exc)[:120]}"
-                        logger.warning("digikala category request failed category=%s error=%s",
-                                       category_id, last_error)
+                        r = await client.get(endpoint, params={"q": query, "page": 1})
+                    except (httpx.TimeoutException, httpx.TransportError) as exc:
+                        last_error = f"{type(exc).__name__}: {str(exc)[:160]}"
+                        logger.warning("digikala endpoint transport failure endpoint=%s error=%s",
+                                       endpoint, last_error)
                         continue
-
-                    rows = _rows_from_payload(payload, query, max_price, limit)
-                    for row in rows:
-                        url = str(row.get("url") or "")
-                        if url and url not in seen_urls:
-                            seen_urls.add(url)
-                            found_rows.append(row)
-                            if len(found_rows) >= limit:
-                                break
-                    if len(found_rows) >= limit:
-                        break
-
-                if found_rows:
-                    _STATS["direct_ok"] += 1
-                    logger.info("digikala category search hit q=%r categories=%d n=%d",
-                                query[:50], len(category_pairs), len(found_rows))
-                    return found_rows[:limit]
-
-                # Step 3: use Text-Lenz only when Digikala marks the query eligible.
-                text_lenz_eligible = bool(data.get("is_text_lenz_eligible"))
-                if text_lenz_eligible:
+                    logger.info(
+                        "digikala endpoint response endpoint=%s status=%s bytes=%d type=%s",
+                        endpoint, r.status_code, len(r.content),
+                        r.headers.get("content-type", ""),
+                    )
+                    if r.status_code >= 400:
+                        last_error = f"HTTP {r.status_code} at {endpoint}"
+                        continue
                     try:
-                        response = await client.get(text_lenz_url, params={"q": query, "page": 1})
-                        logger.info(
-                            "digikala text-lenz response status=%s bytes=%d type=%s",
-                            response.status_code, len(response.content),
-                            response.headers.get("content-type", ""),
-                        )
-                        response.raise_for_status()
-                        payload = response.json()
-                        rows = _rows_from_payload(payload, query, max_price, limit)
-                        if rows:
-                            _STATS["direct_ok"] += 1
-                            logger.info("digikala text-lenz hit q=%r n=%d", query[:50], len(rows))
-                            return rows
-                        last_error = "Text-Lenz eligible but returned no usable product rows"
-                    except (httpx.HTTPError, ValueError) as exc:
-                        last_error = f"Text-Lenz {type(exc).__name__}: {str(exc)[:120]}"
-                else:
-                    logger.info("digikala text-lenz skipped: query is not eligible q=%r", query[:50])
-
-        raise RuntimeError(last_error)
+                        payload = r.json()
+                    except Exception as exc:
+                        last_error = f"invalid JSON at {endpoint}: {type(exc).__name__}"
+                        continue
+                    candidates = _collect_product_candidates(payload, max(120, limit * 12))
+                    rows = _rows_from_payload(payload, query, max_price, limit)
+                    if not rows:
+                        try:
+                            preview = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))[:2400]
+                        except Exception:
+                            preview = repr(payload)[:2400]
+                        logger.warning("digikala endpoint empty payload endpoint=%s query=%r candidates=%d preview=%s",
+                                       endpoint, query[:50], len(candidates), preview)
+                    logger.info("digikala endpoint parsed endpoint=%s candidates=%d rows=%d",
+                                endpoint, len(candidates), len(rows))
+                    if rows:
+                        _STATS["direct_ok"] += 1
+                        return rows
+                    last_error = f"zero product rows at {endpoint}"
+        raise RuntimeError(f"all Digikala search endpoints failed: {last_error or 'no response'}")
 
     result = await _with_retry(_do, source="digikala", max_attempts=1)
     rows = result if isinstance(result, list) else []
     if not rows:
-        logger.warning("digikala API search empty/unavailable q=%r; switching to HTML fallback",
+        logger.warning(
+            "digikala native API search empty/unavailable q=%r; trying live Digikala search adapter",
+            query[:60],
+        )
+        rows = await _digikala_mcp_fallback(query, max_price, limit)
+    if not rows:
+        logger.warning("digikala search adapter empty/unavailable q=%r; switching to HTML fallback",
                        query[:60])
         rows = await _digikala_html_fallback(query, max_price, limit)
     return rows
