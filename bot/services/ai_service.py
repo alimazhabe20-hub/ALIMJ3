@@ -2009,11 +2009,9 @@ async def ask_ai(user_id: int, prompt: str) -> tuple[str, str]:
             "━━━━━━━━━━━━━━\n"
             f"برای «{label}» نتیجهٔ زنده و قابل‌اعتماد پیدا نشد؛ "
             "قیمت حدسی ارائه نمی‌کنم.\n\n"
-            f"🔎 <a href=\"https://torob.com/search/?query={qsafe}\">ترب</a>"
-            f"  ·  "
             f"🛍 <a href=\"https://www.digikala.com/search/?q={qsafe}\">دیجی‌کالا</a>"
             f"  ·  "
-            f"🛒 <a href=\"https://shopino.app/search?q={qsafe}\">شاپینو</a>"
+            f"🔎 <a href=\"https://torob.com/search/?query={qsafe}\">ترب</a>"
         )
         logger.warning("shopping request but live engine empty; returning link fallback")
         _save_turn(user_id, original_prompt, fallback)
@@ -2331,9 +2329,9 @@ async def ask_ai_stream(user_id: int, prompt: str, *, tool_query: Optional[str] 
                 "━━━━━━━━━━━━━━\n"
                 f"برای «{label}» نتیجهٔ زنده و قابل‌اعتماد پیدا نشد؛ "
                 "قیمت حدسی ارائه نمی‌کنم.\n\n"
-                f"🔎 <a href=\"https://torob.com/search/?query={qsafe}\">ترب</a>"
-                f"  ·  "
                 f"🛍 <a href=\"https://www.digikala.com/search/?q={qsafe}\">دیجی‌کالا</a>"
+                f"  ·  "
+                f"🔎 <a href=\"https://torob.com/search/?query={qsafe}\">ترب</a>"
             )
             logger.warning("shopping stream: live empty; link fallback")
         logger.info("shopping stream served by live engine; AI providers skipped")
