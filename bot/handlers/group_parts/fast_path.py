@@ -294,11 +294,21 @@ async def run_fast_path(text: str) -> Optional[str]:
             from urllib.parse import quote
             # کوئری تمیز برای جستجو — شبیه پیام اصلی ربات
             q_clean = re.sub(r"^(?:ربات|هوشمند|!)\s*", "", text or "", flags=re.I).strip()
-            q_clean = re.sub(
-                r"\b(?:برام|برای\s*من|لینکش?\s*بفرست|پیدا\s*کن|جستجو\s*کن)\b",
-                " ",
-                q_clean,
-            )
+            try:
+                from bot.features.shopping.shared import _clean_query as _cq
+                q_clean = _cq(q_clean) or q_clean
+            except Exception:
+                try:
+                    from bot.features.market.shopping import _clean_query as _cq
+                    q_clean = _cq(q_clean) or q_clean
+                except Exception:
+                    q_clean = re.sub(
+                        r"(?:میخوام|می‌خوام|بخرم|بخر|برام|برای\s*من|"
+                        r"لینکش?\s*بفرست|پیدا\s*کن|جستجو\s*کن|خرید)",
+                        " ",
+                        q_clean,
+                        flags=re.I,
+                    )
             q_clean = " ".join(q_clean.split()) or (text or "").strip()
             try:
                 from bot.features.market import shopping as _sh
@@ -311,9 +321,10 @@ async def run_fast_path(text: str) -> Optional[str]:
             try:
                 from bot.features.market.shopping import search_shopping
                 # API-first سریع؛ timeout کمی بالاتر از قبل برای نتیجه واقعی
+                # دیجی‌کالا/ترب از خارج ایران کندند؛ ۱۴ثانیه باعث خالی شدن کاذب می‌شد
                 result = await asyncio.wait_for(
-                    search_shopping(q_clean, source="all", max_results=6),
-                    timeout=14.0,
+                    search_shopping(q_clean, source="all", max_results=8),
+                    timeout=40.0,
                 )
             except Exception as exc:
                 logger.warning("shop fast_path search failed: %s", exc)
