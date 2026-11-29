@@ -1323,27 +1323,61 @@ def _comparison_block(rows: list[dict], max_n: int = 3) -> list[str]:
 
 
 def _ensure_multi_source(rows: list[dict], pool: list[dict], max_results: int) -> list[dict]:
-    """اگر فقط یک منبع در خروجی است، از استخر نتایج منبع دوم اضافه کن."""
+    """حداقل دو فروشگاه در خروجی؛ ترجیحاً دیجی‌کالا + ترب."""
     if not rows:
         return rows
-    sources = {str(r.get("source") or "وب") for r in rows}
-    if len(sources) >= 2:
-        return rows
+    max_results = max(4, int(max_results or 10))
+    preferred = ("دیجی‌کالا", "ترب", "شاپینو")
     used = {r.get("url") for r in rows}
-    primary = next(iter(sources))
-    extras = [
-        r for r in pool
-        if r.get("url") not in used and str(r.get("source") or "وب") != primary
-    ]
-    extras.sort(key=lambda x: -float(x.get("_score", 0)))
     out = list(rows)
-    for r in extras:
-        out.append(r)
-        if len(out) >= max_results:
-            break
-        if len({str(x.get("source") or "وب") for x in out}) >= 2:
-            # یک مورد از منبع دوم کافی است؛ بقیه را هم تا سقف پر کن
-            pass
+
+    def _src(r: dict) -> str:
+        return str(r.get("source") or "وب")
+
+    sources = {_src(r) for r in out}
+
+    def _add_from(pool_rows: list[dict], want_src: str | None = None, limit_add: int = 3) -> None:
+        nonlocal out, used, sources
+        cand = [
+            r for r in pool_rows
+            if r.get("url") not in used
+            and (want_src is None or _src(r) == want_src)
+        ]
+        cand.sort(key=lambda x: (-float(x.get("_score", 0)), x.get("price") or 10**30))
+        added = 0
+        for r in cand:
+            if len(out) >= max_results or added >= limit_add:
+                break
+            out.append(r)
+            used.add(r.get("url"))
+            sources.add(_src(r))
+            added += 1
+
+    # اگر یکی از منابع اصلی نیست، از pool پر کن
+    for pref in preferred:
+        if pref not in sources:
+            _add_from(pool, want_src=pref, limit_add=3)
+
+    # هنوز فقط یک منبع؟ هر منبع دیگری
+    if len(sources) < 2:
+        primary = next(iter(sources)) if sources else ""
+        _add_from(
+            [r for r in pool if _src(r) != primary],
+            want_src=None,
+            limit_add=max_results,
+        )
+
+    # تعادل: اگر یک منبع بیش از حد غالب است، از بقیه اضافه کن
+    from collections import Counter
+    cnt = Counter(_src(r) for r in out)
+    if cnt and len(cnt) >= 1:
+        dominant = cnt.most_common(1)[0][0]
+        if cnt[dominant] >= max(4, max_results - 1) and len(cnt) < 2:
+            _add_from(
+                [r for r in pool if _src(r) != dominant],
+                want_src=None,
+                limit_add=3,
+            )
     return out[:max_results]
 
 
@@ -2138,7 +2172,47 @@ async def search_shopping(
                 ]
             except Exception as _fb_exc:
                 logger.debug("digikala-empty torob fallback: %s", _fb_exc)
-        _fast_enough = len(_direct_priced) >= max(3, min(max_results, 5))
+        _src_set = {
+            str(x.get("source") or "وب")
+            for x in _direct_priced
+        }
+        # بدون فروشگاه انحصاری: فقط وقتی چند منبع داریم fast-path کن
+        if not domain:
+            _fast_enough = (
+                len(_direct_priced) >= max(3, min(max_results, 5))
+                and len(_src_set) >= 2
+            )
+        else:
+            _fast_enough = len(_direct_priced) >= max(3, min(max_results, 5))
+        # اگر فقط یک منبع پر شد، منبع دوم را اجباری بگیر
+        if not domain and not foreign and len(_src_set) < 2:
+            try:
+                have_dk = any("دیجی" in s for s in _src_set)
+                have_tb = any("ترب" in s for s in _src_set)
+                force_tasks = []
+                for v in variants[:2]:
+                    if not have_dk:
+                        force_tasks.append(_direct_digikala(v, max_price, max(8, max_results)))
+                    if not have_tb:
+                        force_tasks.append(_direct_torob(v, max_price, max(8, max_results)))
+                if force_tasks:
+                    forced = await asyncio.gather(*force_tasks, return_exceptions=True)
+                    for b in forced:
+                        if isinstance(b, list):
+                            for x in b:
+                                x["_verified_direct"] = True
+                                rows.append(x)
+                    _direct_priced = [
+                        x for x in rows
+                        if x.get("price") and x.get("_verified_direct")
+                        and _shopping_product_match(x, raw, intent)
+                        and (not max_price or int(x.get("price") or 0) <= int(max_price))
+                    ]
+                    _src_set = {str(x.get("source") or "وب") for x in _direct_priced}
+                    if len(_src_set) >= 2 and len(_direct_priced) >= max(3, min(max_results, 5)):
+                        _fast_enough = True
+            except Exception as _ms_exc:
+                logger.debug("force multi-source fetch: %s", _ms_exc)
         if not _fast_enough and not foreign:
             # Direct site pages فقط وقتی API کافی نبود
             direct_site_tasks = []
@@ -2313,7 +2387,7 @@ async def search_shopping(
             key=lambda x: (-float(x.get("_score", 0)), x.get("price") or 10**30)
         )
         rows = _diversify_shopping_rows(
-            final, max_results=max_results, max_per_source=2
+            final, max_results=max_results, max_per_source=3
         )
         # تضمین حداقل دو منبع در صورت امکان
         rows = _ensure_multi_source(rows, final, max_results)
@@ -2413,6 +2487,16 @@ async def search_shopping(
         f"🌍 {market} | 🕒 {now}",
         f"🔎 منابع دارای نتیجه معتبر: {', '.join(_ordered_source_names(source_counts))}",
     ]
+    if unique_sources < 2 and not domain:
+        lines.append(
+            "ℹ️ فقط از یک فروشگاه قیمت زنده آمد؛ بقیه موقتاً در دسترس نبودند. "
+            "لینک جستجوی مستقیم:"
+        )
+        q_link = quote_plus(clean or raw)
+        lines.append(
+            f"• [دیجی‌کالا](https://www.digikala.com/search/?q={q_link}) · "
+            f"[ترب](https://torob.com/search/?query={q_link})"
+        )
     if any(x.get("_fallback_source") for x in rows) and domain == "digikala.com":
         lines.append("ℹ️ دیجی‌کالا در دسترس نبود؛ نتایج پشتیبان از ترب نمایش داده شد.")
     if profile:
