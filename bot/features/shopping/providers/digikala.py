@@ -69,48 +69,114 @@ def _digikala_product_url(item: dict) -> str:
 
 
 def _extract_price_from_item(item: dict) -> int | None:
-    """Extract a real selling price from Digikala API/NEXT_DATA variants.
+    """Extract a selling price from Digikala API/NEXT_DATA payloads.
 
-    Digikala price fields are commonly Rial, while explicitly named *_toman
-    fields are Toman. Prefer selling price over list/RRP price.
+    Digikala's API price values are Rial in the common response shape; fields
+    explicitly suffixed with ``toman`` are already Toman.  Do not use a stale
+    RRP unless no live selling price is available.
     """
     if not isinstance(item, dict):
         return None
     title = str(item.get("title_fa") or item.get("title") or item.get("name") or "")
-    candidates: list[tuple[Any, bool]] = []  # (value, explicitly_toman)
+    candidates: list[tuple[Any, bool]] = []
 
     def add(value: Any, toman: bool = False) -> None:
         if value not in (None, "", 0, "0"):
             candidates.append((value, toman))
 
-    add(item.get("price_toman"), True)
+    # Explicit Toman fields take priority over ambiguous numeric fields.
+    for key in ("price_toman", "selling_price_toman", "min_price_toman"):
+        add(item.get(key), True)
+
     add(item.get("selling_price"))
-    add(item.get("price")) if not isinstance(item.get("price"), dict) else None
     price_obj = item.get("price") if isinstance(item.get("price"), dict) else {}
     add(price_obj.get("selling_price"))
     add(price_obj.get("price"))
+
     variant = item.get("default_variant") if isinstance(item.get("default_variant"), dict) else {}
     variant_price = variant.get("price") if isinstance(variant.get("price"), dict) else {}
     add(variant_price.get("selling_price"))
     add(variant_price.get("price"))
-    # RRP is only a last resort; it can be stale or not the checkout price.
+
+    # Some API/NEXT_DATA versions put the price under a nested product object.
+    for nested_key in ("product", "variant", "default_variant"):
+        nested = item.get(nested_key)
+        if isinstance(nested, dict) and nested is not variant:
+            add(nested.get("price_toman"), True)
+            add(nested.get("selling_price_toman"), True)
+            add(nested.get("selling_price"))
+            nested_price = nested.get("price")
+            if isinstance(nested_price, dict):
+                add(nested_price.get("selling_price"))
+                add(nested_price.get("price"))
+            elif nested_price is not None:
+                add(nested_price)
+
+    # RRP/list prices are last-resort values only.
     add(variant_price.get("rrp_price"))
     add(price_obj.get("rrp_price"))
     add(item.get("min_price"))
+    add(item.get("price") if not isinstance(item.get("price"), dict) else None)
 
     for raw, explicitly_toman in candidates:
         value = _parse_price(raw)
         if not value:
             continue
-        # Digikala API selling_price/rrp_price are Rial (not Toman),
-        # including inexpensive products below 5M Toman. Only the
-        # explicitly named price_toman field is already in Toman.
         if not explicitly_toman:
-            value //= 10
+            value //= 10  # API money values are Rial; normalize to Toman.
         normalized = _normalize_market_price(value, title)
         if normalized:
             return normalized
     return None
+
+
+def _looks_like_product(item: Any) -> bool:
+    if not isinstance(item, dict):
+        return False
+    has_title = any(isinstance(item.get(k), str) and len(item[k].strip()) >= 3
+                    for k in ("title_fa", "title", "name", "name_fa"))
+    has_identity = any(item.get(k) not in (None, "") for k in
+                       ("id", "product_id", "url", "url_code", "page_url", "product_url"))
+    return has_title and has_identity
+
+
+def _collect_product_candidates(data: Any, limit: int = 120) -> list[dict]:
+    """Walk API/embedded JSON recursively; tolerate changed wrapper keys."""
+    found: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    stack: list[tuple[Any, int]] = [(data, 0)]
+    while stack and len(found) < limit:
+        obj, depth = stack.pop()
+        if depth > 18:
+            continue
+        if isinstance(obj, dict):
+            if _looks_like_product(obj):
+                identity = (str(obj.get("id") or obj.get("product_id") or ""),
+                            str(obj.get("url") or obj.get("url_code") or ""))
+                if identity not in seen:
+                    seen.add(identity)
+                    found.append(obj)
+            # Reverse to preserve the source's natural order with a LIFO stack.
+            stack.extend((v, depth + 1) for v in reversed(list(obj.values()))
+                         if isinstance(v, (dict, list)))
+        elif isinstance(obj, list):
+            stack.extend((v, depth + 1) for v in reversed(obj[:200])
+                         if isinstance(v, (dict, list)))
+    return found
+
+
+def _rows_from_payload(data: Any, query: str, max_price: int, limit: int) -> list[dict]:
+    rows: list[dict] = []
+    seen: set[str] = set()
+    for item in _collect_product_candidates(data, max(120, limit * 12)):
+        row = _item_to_row(item, query, max_price)
+        if not row or row["url"] in seen:
+            continue
+        seen.add(row["url"])
+        rows.append(row)
+        if len(rows) >= limit:
+            break
+    return rows
 
 
 def _item_to_row(item: dict, query: str, max_price: int) -> dict | None:
@@ -159,65 +225,54 @@ def _item_to_row(item: dict, query: str, max_price: int) -> dict | None:
 
 
 def _parse_next_data(html: str, query: str, max_price: int, limit: int) -> list[dict]:
-    """استخراج محصولات از __NEXT_DATA__ (ساختار Next.js دیجی‌کالا)."""
-    m = re.search(
-        r'<script[^>]*id=["\']__NEXT_DATA__["\'][^>]*>(.*?)</script>',
-        html,
-        re.DOTALL | re.I,
-    )
-    if not m:
-        return []
-    try:
-        data = json.loads(m.group(1))
-    except Exception:
-        return []
-
-    products: list[dict] = []
-
-    def walk(obj: Any, depth: int = 0) -> None:
-        if depth > 12 or len(products) >= limit * 3:
-            return
-        if isinstance(obj, dict):
-            # شکل رایج: {"products": [...]} یا {"data": {"products": [...]}}
-            for key in ("products", "product_list", "items", "results"):
-                val = obj.get(key)
-                if isinstance(val, list) and val and isinstance(val[0], dict):
-                    # تشخیص لیست محصول با وجود title یا id
-                    sample = val[0]
-                    if any(k in sample for k in ("title_fa", "title", "id", "product_id", "url")):
-                        products.extend(x for x in val if isinstance(x, dict))
-                        return
-            for v in obj.values():
-                walk(v, depth + 1)
-        elif isinstance(obj, list):
-            for x in obj[:50]:
-                walk(x, depth + 1)
-
-    walk(data)
-
-    out: list[dict] = []
+    """Read Next.js and other embedded JSON payloads used by Digikala pages."""
+    soup = BeautifulSoup(html, "html.parser")
+    payloads: list[Any] = []
+    for script in soup.find_all("script"):
+        raw = script.string or script.get_text()
+        if not raw or len(raw) > 12_000_000:
+            continue
+        script_id = str(script.get("id") or "").lower()
+        script_type = str(script.get("type") or "").lower()
+        # __NEXT_DATA__ is JSON; newer page builds may expose JSON in other
+        # application/json scripts or in scripts containing product payloads.
+        if script_id == "__next_data__" or "json" in script_type or "product" in raw[:5000].lower():
+            candidate = raw.strip()
+            if candidate.startswith("<!--"):
+                continue
+            try:
+                payloads.append(json.loads(candidate))
+            except Exception:
+                # Some pages wrap JSON in an assignment; extract the outer object.
+                first, last = candidate.find("{"), candidate.rfind("}")
+                if first >= 0 and last > first:
+                    try:
+                        payloads.append(json.loads(candidate[first:last + 1]))
+                    except Exception:
+                        pass
+    rows: list[dict] = []
     seen: set[str] = set()
-    for item in products:
-        row = _item_to_row(item, query, max_price)
-        if not row:
-            continue
-        u = row["url"]
-        if u in seen:
-            continue
-        seen.add(u)
-        out.append(row)
-        if len(out) >= limit:
-            break
-    return out
+    for payload in payloads:
+        for row in _rows_from_payload(payload, query, max_price, limit):
+            if row["url"] not in seen:
+                seen.add(row["url"])
+                rows.append(row)
+                if len(rows) >= limit:
+                    return rows
+    return rows
 
 
 def _parse_html_cards(soup: BeautifulSoup, query: str, max_price: int, limit: int) -> list[dict]:
-    """پارس کارت‌های محصول از HTML خام (سلکتورهای رایج دیجی‌کالا)."""
+    """Extract product cards from both legacy and current Digikala markup."""
     out: list[dict] = []
     seen: set[str] = set()
-
-    # لینک‌های محصول
     anchors = soup.select('a[href*="/product/dkp-"]')
+    price_selectors = (
+        '[data-testid*="price"]', '[data-testid*="Price"]',
+        '[class*="price"]', '[class*="Price"]',
+    )
+    number_re = re.compile(r"(?<![\w])([0-9۰-۹٠-٩]{1,3}(?:(?:[,٬،]\s*)[0-9۰-۹٠-٩]{3}){1,4}|[0-9۰-۹٠-٩]{5,12})(?![\w])")
+
     for a in anchors:
         href = (a.get("href") or "").strip()
         if not href or "/product/dkp-" not in href:
@@ -228,60 +283,72 @@ def _parse_html_cards(soup: BeautifulSoup, query: str, max_price: int, limit: in
         if href in seen:
             continue
 
-        # عنوان
         title = ""
-        for sel in ("h3", "h2", "p", "span"):
-            node = a.select_one(sel)
-            if node:
-                t = node.get_text(" ", strip=True)
-                if len(t) > 8:
-                    title = t
-                    break
-        if not title:
-            title = a.get("title") or a.get_text(" ", strip=True)
-        title = re.sub(r"\s+", " ", title or "").strip()
-        if len(title) < 5:
-            continue
-
-        # قیمت در نزدیکی لینک
-        price = None
-        parent = a
-        for _ in range(4):
-            parent = parent.parent if parent else None
-            if parent is None:
+        for node in [a, *a.select("h3, h2, [title]")]:
+            candidate = node.get("title") or node.get_text(" ", strip=True)
+            candidate = re.sub(r"\s+", " ", candidate or "").strip()
+            if len(candidate) > 8:
+                title = candidate
                 break
-            text = parent.get_text(" ", strip=True)
-            # عددهای بزرگ با تومان
-            for m in re.finditer(
-                r"([0-9۰-۹٠-٩]{1,3}(?:(?:[,٬،]\s*)?[0-9۰-۹٠-٩]{3}){1,4})\s*(?:تومان|تومن)?",
-                text,
-            ):
-                p = _normalize_market_price(m.group(1), title)
-                if p and 50_000 <= p <= 2_000_000_000:
-                    price = p
+        if not title:
+            continue
+        title = title[:180]
+
+        price = None
+        # Prefer explicit price elements/data attributes, avoiding unrelated
+        # numbers such as model names, ratings, or discount percentages.
+        for node in a.select(",".join(price_selectors)):
+            for attr in ("data-price", "data-testid", "content", "aria-label"):
+                value = node.get(attr)
+                if value and attr != "data-testid":
+                    parsed = _normalize_market_price(value, title)
+                    if parsed:
+                        price = parsed
+                        break
+            if price:
+                break
+            node_text = node.get_text(" ", strip=True)
+            for match in number_re.finditer(node_text):
+                parsed = _normalize_market_price(match.group(1), title)
+                if parsed:
+                    price = parsed
                     break
             if price:
                 break
 
-        if not price:
-            continue
-        if max_price and price > max_price:
+        # Digikala sometimes places the price beside (not inside) the anchor.
+        parent = a
+        for _ in range(6):
+            parent = parent.parent if parent else None
+            if parent is None:
+                break
+            if price is None:
+                text = parent.get_text(" ", strip=True)
+                for match in number_re.finditer(text):
+                    value = match.group(1)
+                    # If unit is explicitly Rial, convert it; otherwise the
+                    # rendered storefront amount is treated as Toman.
+                    left, right = text[max(0, match.start()-16):match.start()], text[match.end():match.end()+12]
+                    parsed = _parse_price(value)
+                    if parsed and ("ریال" in left[-10:] or "ریال" in right[:8]):
+                        parsed //= 10
+                    parsed = _normalize_market_price(parsed, title) if parsed else None
+                    if parsed:
+                        price = parsed
+                        break
+            if price:
+                break
+
+        if not price or (max_price and price > max_price):
             continue
         if _is_used_listing(title) and not _wants_used(query):
             continue
-
         seen.add(href)
-        out.append(
-            {
-                "title": title[:180],
-                "url": href,
-                "price": price,
-                "seller": "دیجی‌کالا",
-                "source": "دیجی‌کالا",
-                "availability": "",
-                "_verified_direct": True,
-            }
-        )
+        out.append({
+            "title": title, "url": href, "price": price,
+            "seller": "دیجی‌کالا", "source": "دیجی‌کالا",
+            "availability": "", "_verified_direct": True,
+        })
         if len(out) >= limit:
             break
     return out
@@ -296,7 +363,7 @@ async def _digikala_html_fallback(query: str, max_price: int, limit: int) -> lis
     async def _do() -> list[dict]:
         async with _SEARCH_SEM:
             async with httpx.AsyncClient(
-                timeout=httpx.Timeout(22.0, connect=8.0, pool=6.0),
+                timeout=httpx.Timeout(14.0, connect=5.0, pool=4.0),
                 follow_redirects=True,
                 headers={
                     "User-Agent": UA,
@@ -308,8 +375,11 @@ async def _digikala_html_fallback(query: str, max_price: int, limit: int) -> lis
             ) as client:
                 r = await client.get(url)
         if r.status_code >= 400:
-            raise RuntimeError(f"digikala html {r.status_code}")
+            raise RuntimeError(f"digikala html status={r.status_code}")
         html = r.text
+        logger.debug("digikala HTML response status=%s bytes=%d type=%s url=%s",
+                     r.status_code, len(r.content), r.headers.get("content-type", ""),
+                     str(r.url)[:180])
         # ۱) __NEXT_DATA__ — بهترین منبع
         cleaned = _parse_next_data(html, query, max_price, limit)
         if cleaned:
@@ -359,7 +429,7 @@ async def _direct_digikala(query: str, max_price: int, limit: int) -> list[dict]
     async def _do() -> list[dict]:
         async with _SEARCH_SEM:
             async with httpx.AsyncClient(
-                timeout=httpx.Timeout(18.0, connect=7.0, pool=6.0),
+                timeout=httpx.Timeout(12.0, connect=5.0, pool=4.0),
                 follow_redirects=True,
                 headers={
                     "User-Agent": UA,
@@ -384,23 +454,20 @@ async def _direct_digikala(query: str, max_price: int, limit: int) -> list[dict]
                     params=params,
                 )
         if r.status_code >= 400:
-            raise RuntimeError(f"digikala status {r.status_code}")
-        data = r.json()
-        raw = ((data.get("data") or {}).get("products") if isinstance(data, dict) else None)
-        if not isinstance(raw, list):
-            return []
-        out: list[dict] = []
-        for item in raw:
-            row = _item_to_row(item, query, max_price)
-            if row:
-                out.append(row)
-            if len(out) >= limit:
-                break
+            raise RuntimeError(f"digikala API status={r.status_code}")
+        try:
+            data = r.json()
+        except Exception as exc:
+            raise RuntimeError(f"digikala API invalid JSON ({r.headers.get('content-type', '')})") from exc
+        out = _rows_from_payload(data, query, max_price, limit)
+        if not out:
+            logger.info("digikala API parsed zero products status=%s bytes=%d type=%s",
+                        r.status_code, len(r.content), r.headers.get("content-type", ""))
         if out:
             _STATS["direct_ok"] += 1
         return out
 
-    result = await _with_retry(_do, source="digikala", max_attempts=3, base_delay=0.5)
+    result = await _with_retry(_do, source="digikala", max_attempts=2, base_delay=0.4)
     rows = result if isinstance(result, list) else []
     if not rows:
         logger.info("digikala API empty/timeout → HTML fallback q=%r", query[:60])
