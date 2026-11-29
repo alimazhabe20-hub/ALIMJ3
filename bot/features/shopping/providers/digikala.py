@@ -422,11 +422,30 @@ async def _digikala_html_fallback(query: str, max_price: int, limit: int) -> lis
         # Distinguish anti-bot pages, changed markup and unrecognized payloads.
         title_tag = soup.title.get_text(" ", strip=True) if soup.title else ""
         product_links = len(soup.select('a[href*="/product/dkp-"]'))
-        json_scripts = sum(
-            1 for node in soup.find_all("script")
+        json_nodes = [
+            node for node in soup.find_all("script")
             if "json" in str(node.get("type") or "").lower()
             or str(node.get("id") or "").lower() == "__next_data__"
-        )
+        ]
+        json_scripts = len(json_nodes)
+        script_summaries = []
+        for node in json_nodes[:4]:
+            raw_script = node.string or node.get_text() or ""
+            summary = {
+                "id": str(node.get("id") or "")[:60],
+                "type": str(node.get("type") or "")[:60],
+                "bytes": len(raw_script),
+            }
+            try:
+                parsed = json.loads(raw_script)
+                summary["root_keys"] = list(parsed.keys())[:16] if isinstance(parsed, dict) else type(parsed).__name__
+                candidates = _collect_product_candidates(parsed, 5)
+                summary["product_candidates"] = len(candidates)
+                if candidates:
+                    summary["sample_keys"] = list(candidates[0].keys())[:20]
+            except Exception:
+                summary["preview"] = re.sub(r"\s+", " ", raw_script[:180])
+            script_summaries.append(summary)
         body_text = soup.get_text(" ", strip=True).lower()[:12000]
         blocked_markers = [
             marker for marker in ("captcha", "cloudflare", "access denied",
@@ -435,9 +454,10 @@ async def _digikala_html_fallback(query: str, max_price: int, limit: int) -> lis
         ]
         logger.warning(
             "digikala HTML no products q=%r title=%r bytes=%d product_links=%d "
-            "json_scripts=%d blocked=%s",
+            "json_scripts=%d script_details=%s blocked=%s body_preview=%r",
             query[:40], title_tag[:100], len(r.content), product_links,
-            json_scripts, blocked_markers or "-",
+            json_scripts, script_summaries, blocked_markers or "-",
+            re.sub(r"\s+", " ", soup.get_text(" ", strip=True)[:240]),
         )
         return cleaned
 
