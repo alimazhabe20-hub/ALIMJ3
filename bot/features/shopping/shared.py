@@ -741,9 +741,10 @@ def _exclusive_store(text: str) -> bool:
 
 
 def _tokens(text: str) -> set[str]:
+    # مردانه/زنانه stop نباشند — برای پوشاک و کفش ضروری‌اند
     stop = {
-        "برای", "من", "یک", "یه", "تا", "تومان", "قیمت", "خرید",
-        "مردانه", "زنانه", "مناسب", "بهترین", "ارزان",
+        "برای", "من", "یک", "یه", "تا", "تومان", "تومن", "قیمت", "خرید",
+        "مناسب", "بهترین", "ارزان", "پیدا", "کن", "برام", "میخوام", "می‌خوام",
     }
     return {x for x in re.findall(r"[\wآ-ی]{2,}", str(text or "").lower()) if x not in stop}
 
@@ -1563,8 +1564,10 @@ def _rank(rows: list[dict], query: str, max_price: int) -> list[dict]:
         if avail == "ناموجود":
             continue
         rel = _relevance(title, query)
+        # آستانه پایین‌تر برای غیرموبایل (پوشاک/کفش) تا نتایج ترب حذف نشوند
+        _rel_min = 8 if not intent.get("phone") else 15
         if (
-            rel < 15
+            rel < _rel_min
             and not (
                 intent.get("phone")
                 and intent.get("brand")
@@ -2232,16 +2235,20 @@ async def search_shopping(
             str(x.get("source") or "وب")
             for x in _direct_priced
         }
-        # بدون فروشگاه انحصاری: فقط وقتی چند منبع داریم fast-path کن
+        # یک منبع معتبر (ترب/دیجی‌کالا) با حداقل ۳ نتیجه قیمت‌دار کافی است
+        # تا وقتی دیجی‌کالا از خارج ایران قطع است، خروجی خالی نماند
+        _trusted_single = any(
+            s in ("ترب", "دیجی‌کالا", "شاپینو") for s in _src_set
+        ) and len(_direct_priced) >= max(3, min(max_results, 5))
         if not domain:
             _fast_enough = (
                 len(_direct_priced) >= max(3, min(max_results, 5))
-                and len(_src_set) >= 2
+                and (len(_src_set) >= 2 or _trusted_single)
             )
         else:
             _fast_enough = len(_direct_priced) >= max(3, min(max_results, 5))
-        # اگر فقط یک منبع پر شد، منبع دوم را اجباری بگیر
-        if not domain and not foreign and len(_src_set) < 2:
+        # اگر فقط یک منبع پر شد و هنوز کافی نیست، منبع دوم را اجباری بگیر
+        if not domain and not foreign and len(_src_set) < 2 and not _fast_enough:
             try:
                 have_dk = any("دیجی" in s for s in _src_set)
                 have_tb = any("ترب" in s for s in _src_set)
