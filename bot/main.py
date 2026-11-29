@@ -41,6 +41,34 @@ import hmac
 
 flask_app = Flask(__name__)
 _shutdown_done = {"done": False}
+_POLLING_LOCK_HANDLE = None
+
+
+def _acquire_polling_lock():
+    """Prevent two local processes from polling the same Telegram bot token."""
+    global _POLLING_LOCK_HANDLE
+    lock_path = os.getenv("POLLING_LOCK_FILE", "/tmp/rooze_ziba_telegram_polling.lock")
+    try:
+        import fcntl
+        handle = open(lock_path, "a+", encoding="utf-8")
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            handle.close()
+            logger.critical(
+                "Another local process already owns Telegram polling lock (%s). "
+                "Stopping this duplicate process.", lock_path
+            )
+            raise SystemExit(2)
+        handle.seek(0)
+        handle.truncate()
+        handle.write(str(os.getpid()))
+        handle.flush()
+        _POLLING_LOCK_HANDLE = handle  # keep descriptor open for process lifetime
+        logger.info("Telegram polling lock acquired (pid=%s)", os.getpid())
+    except ImportError:
+        # Non-POSIX fallback: Telegram's own Conflict handling remains the guard.
+        logger.warning("fcntl unavailable; local Telegram polling lock is disabled")
 
 
 @flask_app.route("/")
@@ -341,6 +369,7 @@ def startup_self_check() -> None:
 
 
 def main():
+    _acquire_polling_lock()
     logger.info("=" * 50)
     logger.info(f"🚀 Starting {version_string()}")
     logger.info(f"DB path: {DB_PATH}")
