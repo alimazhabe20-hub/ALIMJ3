@@ -293,7 +293,19 @@ async def run_fast_path(text: str) -> Optional[str]:
             import asyncio
             from urllib.parse import quote
             # کوئری تمیز برای جستجو — شبیه پیام اصلی ربات
-            q_clean = re.sub(r"^(?:ربات|هوشمند|!)\s*", "", text or "", flags=re.I).strip()
+            raw_text = re.sub(r"^(?:ربات|هوشمند|!)\s*", "", text or "", flags=re.I).strip()
+            # بودجه را قبل از پاک‌سازی کوئری استخراج کن تا max_price از دست نرود
+            budget_val = 0
+            try:
+                from bot.features.shopping.shared import _budget as _bdg
+                budget_val = int(_bdg(raw_text) or 0)
+            except Exception:
+                try:
+                    from bot.features.market.shopping import _budget as _bdg
+                    budget_val = int(_bdg(raw_text) or 0)
+                except Exception:
+                    budget_val = 0
+            q_clean = raw_text
             try:
                 from bot.features.shopping.shared import _clean_query as _cq
                 q_clean = _cq(q_clean) or q_clean
@@ -315,16 +327,22 @@ async def run_fast_path(text: str) -> Optional[str]:
                 if hasattr(_sh, "_CIRCUIT"):
                     # مدارهای مرده را باز کن تا دوباره شانس داشته باشند
                     _sh._CIRCUIT.clear()
+                from bot.features.shopping import shared as _ss
+                if hasattr(_ss, "_CIRCUIT"):
+                    _ss._CIRCUIT.clear()
             except Exception:
                 pass
             result = None
             try:
                 from bot.features.market.shopping import search_shopping
-                # API-first سریع؛ timeout کمی بالاتر از قبل برای نتیجه واقعی
-                # دیجی‌کالا/ترب از خارج ایران کندند؛ ۱۴ثانیه باعث خالی شدن کاذب می‌شد
+                # بودجه را صریح پاس بده (چون از q_clean حذف شده)
+                # دیجی‌کالا/ترب از خارج ایران کندند
+                kwargs = {"source": "all", "max_results": 8}
+                if budget_val > 0:
+                    kwargs["max_price"] = budget_val
                 result = await asyncio.wait_for(
-                    search_shopping(q_clean, source="all", max_results=8),
-                    timeout=40.0,
+                    search_shopping(q_clean, **kwargs),
+                    timeout=45.0,
                 )
             except Exception as exc:
                 logger.warning("shop fast_path search failed: %s", exc)
