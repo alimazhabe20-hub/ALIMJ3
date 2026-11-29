@@ -377,9 +377,11 @@ async def _digikala_html_fallback(query: str, max_price: int, limit: int) -> lis
         if r.status_code >= 400:
             raise RuntimeError(f"digikala html status={r.status_code}")
         html = r.text
-        logger.debug("digikala HTML response status=%s bytes=%d type=%s url=%s",
-                     r.status_code, len(r.content), r.headers.get("content-type", ""),
-                     str(r.url)[:180])
+        logger.info(
+            "digikala HTML fetched status=%s bytes=%d type=%s url=%s",
+            r.status_code, len(r.content), r.headers.get("content-type", ""),
+            str(r.url)[:180],
+        )
         # ۱) __NEXT_DATA__ — بهترین منبع
         cleaned = _parse_next_data(html, query, max_price, limit)
         if cleaned:
@@ -415,6 +417,28 @@ async def _digikala_html_fallback(query: str, max_price: int, limit: int) -> lis
         if cleaned:
             _STATS["direct_ok"] += 1
             logger.info("digikala JSON-LD hit q=%r n=%d", query[:40], len(cleaned))
+            return cleaned
+
+        # Distinguish anti-bot pages, changed markup and unrecognized payloads.
+        title_tag = soup.title.get_text(" ", strip=True) if soup.title else ""
+        product_links = len(soup.select('a[href*="/product/dkp-"]'))
+        json_scripts = sum(
+            1 for node in soup.find_all("script")
+            if "json" in str(node.get("type") or "").lower()
+            or str(node.get("id") or "").lower() == "__next_data__"
+        )
+        body_text = soup.get_text(" ", strip=True).lower()[:12000]
+        blocked_markers = [
+            marker for marker in ("captcha", "cloudflare", "access denied",
+                                  "robot", "unusual traffic", "در حال بررسی")
+            if marker in body_text
+        ]
+        logger.warning(
+            "digikala HTML no products q=%r title=%r bytes=%d product_links=%d "
+            "json_scripts=%d blocked=%s",
+            query[:40], title_tag[:100], len(r.content), product_links,
+            json_scripts, blocked_markers or "-",
+        )
         return cleaned
 
     result = await _with_retry(_do, source="digikala_html", max_attempts=2)
@@ -455,14 +479,32 @@ async def _direct_digikala(query: str, max_price: int, limit: int) -> list[dict]
                 )
         if r.status_code >= 400:
             raise RuntimeError(f"digikala API status={r.status_code}")
+        logger.info(
+            "digikala API fetched status=%s bytes=%d type=%s url=%s",
+            r.status_code, len(r.content), r.headers.get("content-type", ""),
+            str(r.url)[:180],
+        )
         try:
             data = r.json()
         except Exception as exc:
-            raise RuntimeError(f"digikala API invalid JSON ({r.headers.get('content-type', '')})") from exc
+            preview = re.sub(r"\s+", " ", r.text[:240])
+            logger.warning(
+                "digikala API invalid JSON type=%s preview=%r",
+                r.headers.get("content-type", ""), preview,
+            )
+            raise RuntimeError(
+                f"digikala API invalid JSON ({r.headers.get('content-type', '')})"
+            ) from exc
+        candidates = _collect_product_candidates(data, 120)
         out = _rows_from_payload(data, query, max_price, limit)
         if not out:
-            logger.info("digikala API parsed zero products status=%s bytes=%d type=%s",
-                        r.status_code, len(r.content), r.headers.get("content-type", ""))
+            logger.warning(
+                "digikala API parsed zero products status=%s bytes=%d candidates=%d "
+                "top_keys=%s sample_keys=%s",
+                r.status_code, len(r.content), len(candidates),
+                list(data.keys())[:20] if isinstance(data, dict) else type(data).__name__,
+                list(candidates[0].keys())[:30] if candidates else "-",
+            )
         if out:
             _STATS["direct_ok"] += 1
         return out
@@ -470,6 +512,9 @@ async def _direct_digikala(query: str, max_price: int, limit: int) -> list[dict]
     result = await _with_retry(_do, source="digikala", max_attempts=2, base_delay=0.4)
     rows = result if isinstance(result, list) else []
     if not rows:
-        logger.info("digikala API empty/timeout → HTML fallback q=%r", query[:60])
+        logger.warning(
+            "digikala API unavailable_or_empty q=%r; switching to HTML fallback",
+            query[:60],
+        )
         rows = await _digikala_html_fallback(query, max_price, limit)
     return rows
