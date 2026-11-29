@@ -2118,7 +2118,7 @@ async def search_shopping(
         clean = raw
     intent = _shopping_intent(raw)
 
-    key = _cache_key(clean, domain or source, max_price, foreign) + ":v31"
+    key = _cache_key(clean, domain or source, max_price, foreign) + ":v32"
     cached = await _cache_get(key)
     if cached is not None:
         rows = cached
@@ -2158,10 +2158,10 @@ async def search_shopping(
                     "snappshop.ir", "emalls.ir",
                 ]
         else:
-            domains = [
-                "digikala.com", "torob.com", "technolife.ir", "snappshop.ir",
-                "emalls.ir", "meghdadit.com", "kalaoma.com", "19kala.com", "mobile.ir",
-            ]
+            # Default Iranian shopping sources are deliberately limited to
+            # the requested priority pair: Digikala first, then Torob.
+            # Other stores are searched only when the user names them.
+            domains = ["digikala.com", "torob.com"]
 
         rows: list[dict] = []
 
@@ -2172,38 +2172,49 @@ async def search_shopping(
             direct_tasks = []
             want_dk = (not domain) or domain in ("digikala.com",)
             want_tb = (not domain) or domain in ("torob.com",)
-            want_sh = (not domain) or domain in ("shopino.app",)
+            want_sh = domain == "shopino.app"
             # فروشگاه انحصاری غیر از پروایدرهای مستقیم → API عمومی نزن
             if domain and domain not in ("digikala.com", "torob.com", "shopino.app"):
                 want_dk = want_tb = want_sh = False
             # اگر دیجی‌کالا circuit باز است، از اول ترب را هم بگیر تا خالی نماند
             if domain == "digikala.com" and _circuit_is_open("digikala"):
                 want_tb = True
-            for v in variants[:2]:
-                if want_dk:
-                    direct_tasks.append(_direct_digikala(v, max_price, max(8, max_results)))
-                if want_tb:
-                    direct_tasks.append(_direct_torob(v, max_price, max(8, max_results)))
-                if want_sh:
-                    direct_tasks.append(_direct_shopino(v, max_price, max(8, max_results)))
-            if direct_tasks:
-                direct_batches = await asyncio.gather(*direct_tasks, return_exceptions=True)
-                # اول نتایج دیجی‌کالا، بعد ترب و بقیه
-                dk_rows: list[dict] = []
-                other_rows: list[dict] = []
-                for b in direct_batches:
-                    if isinstance(b, list):
-                        for x in b:
-                            x["_verified_direct"] = True
-                            if str(x.get("source") or "") == "دیجی‌کالا":
-                                dk_rows.append(x)
-                            else:
-                                # وقتی کاربر دیجی‌کالا خواسته ولی از ترب آمده
-                                if domain == "digikala.com":
-                                    x["_fallback_source"] = True
-                                other_rows.append(x)
-                rows.extend(dk_rows)
-                rows.extend(other_rows)
+            # Primary source: Digikala. Secondary source: Torob. Search them
+            # in this order and keep both sets for a combined comparison.
+            dk_rows: list[dict] = []
+            other_rows: list[dict] = []
+            if want_dk:
+                for v in variants[:2]:
+                    try:
+                        batch = await _direct_digikala(v, max_price, max(8, max_results))
+                        if isinstance(batch, list):
+                            dk_rows.extend(batch)
+                    except Exception as exc:
+                        logger.debug("Digikala primary search failed: %s", exc)
+            if want_tb:
+                for v in variants[:2]:
+                    try:
+                        batch = await _direct_torob(v, max_price, max(8, max_results))
+                        if isinstance(batch, list):
+                            other_rows.extend(batch)
+                    except Exception as exc:
+                        logger.debug("Torob secondary search failed: %s", exc)
+            if want_sh:
+                for v in variants[:1]:
+                    try:
+                        batch = await _direct_shopino(v, max_price, max(6, max_results // 2))
+                        if isinstance(batch, list):
+                            other_rows.extend(batch)
+                    except Exception as exc:
+                        logger.debug("Shopino supplementary search failed: %s", exc)
+            for x in dk_rows:
+                x["_verified_direct"] = True
+            for x in other_rows:
+                x["_verified_direct"] = True
+                if domain == "digikala.com" and str(x.get("source") or "") == "ترب":
+                    x["_fallback_source"] = True
+            rows.extend(dk_rows)
+            rows.extend(other_rows)
 
         # Fast-path: اگر از API مستقیم نتیجهٔ قیمت‌دار و هم‌خوان کافی آمد،
         # مسیرهای کند (HTML سایت + موتور جستجو + inspect) را رد کن.
@@ -2213,24 +2224,6 @@ async def search_shopping(
             and _shopping_product_match(x, raw, intent)
             and (not max_price or int(x.get("price") or 0) <= int(max_price))
         ]
-        # اگر فقط دیجی‌کالا خواسته شده ولی خالی بود، ترب را هم به‌عنوان پشتیبان امتحان کن
-        if domain == "digikala.com" and len(_direct_priced) == 0 and not foreign:
-            try:
-                for v in variants[:2]:
-                    tb = await _direct_torob(v, max_price, max(8, max_results))
-                    if isinstance(tb, list):
-                        for x in tb:
-                            x["_verified_direct"] = True
-                            x["_fallback_source"] = True
-                            rows.append(x)
-                _direct_priced = [
-                    x for x in rows
-                    if x.get("price") and x.get("_verified_direct")
-                    and _shopping_product_match(x, raw, intent)
-                    and (not max_price or int(x.get("price") or 0) <= int(max_price))
-                ]
-            except Exception as _fb_exc:
-                logger.debug("digikala-empty torob fallback: %s", _fb_exc)
         _src_set = {
             str(x.get("source") or "وب")
             for x in _direct_priced
@@ -2510,7 +2503,7 @@ async def search_shopping(
             "torob.com": "ترب",
         }.get(domain or "", "")
         links = []
-        if domain == "shopino.app" or not domain:
+        if domain == "shopino.app":
             links.append(f"🛍 شاپینو:\nhttps://shopino.app/search?q={qlink}")
         if domain == "digikala.com" or not domain:
             links.append(f"🛍 دیجی‌کالا:\nhttps://www.digikala.com/search/?q={qlink}")
