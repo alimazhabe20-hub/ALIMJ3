@@ -77,9 +77,14 @@ async def _digikala_html_fallback(query: str, max_price: int, limit: int) -> lis
     async def _do() -> list[dict]:
         async with _SEARCH_SEM:
             async with httpx.AsyncClient(
-                timeout=httpx.Timeout(12.0, connect=5.0),
+                timeout=httpx.Timeout(20.0, connect=6.0, pool=6.0),
                 follow_redirects=True,
-                headers={"User-Agent": UA, "Accept-Language": "fa-IR,fa;q=0.9"},
+                headers={
+                    "User-Agent": UA,
+                    "Accept-Language": "fa-IR,fa;q=0.9,en;q=0.7",
+                    "Accept": "text/html,application/xhtml+xml",
+                    "Referer": "https://www.digikala.com/",
+                },
             ) as client:
                 r = await client.get(url)
         if r.status_code >= 400:
@@ -120,12 +125,15 @@ async def _direct_digikala(query: str, max_price: int, limit: int) -> list[dict]
     async def _do() -> list[dict]:
         async with _SEARCH_SEM:
             async with httpx.AsyncClient(
-                timeout=httpx.Timeout(6.5, connect=3.0),
+                # سرورهای خارج ایران (مثل Render) اغلب به >6s نیاز دارند
+                timeout=httpx.Timeout(18.0, connect=6.0, pool=6.0),
                 follow_redirects=True,
                 headers={
                     "User-Agent": UA,
-                    "Accept": "application/json",
-                    "Accept-Language": "fa-IR,fa;q=0.9",
+                    "Accept": "application/json, text/plain, */*",
+                    "Accept-Language": "fa-IR,fa;q=0.9,en;q=0.7",
+                    "Referer": "https://www.digikala.com/",
+                    "Origin": "https://www.digikala.com",
                 },
             ) as client:
                 params: dict[str, Any] = {"q": query, "page": 1}
@@ -198,9 +206,10 @@ async def _direct_digikala(query: str, max_price: int, limit: int) -> list[dict]
         return out
 
     # retry کمتر و سریع‌تر — الگوی userscript (timeout کوتاه + یک بار تلاش اضافه)
-    result = await _with_retry(_do, source="digikala", max_attempts=2, base_delay=0.25)
+    result = await _with_retry(_do, source="digikala", max_attempts=3, base_delay=0.5)
     rows = result if isinstance(result, list) else []
     if not rows:
+        logger.info("digikala API empty/timeout → HTML fallback q=%r", query[:60])
         rows = await _digikala_html_fallback(query, max_price, limit)
     return rows
 

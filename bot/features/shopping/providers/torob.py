@@ -22,12 +22,14 @@ async def _direct_torob(query: str, max_price: int, limit: int) -> list[dict]:
     async def _do() -> list[dict]:
         async with _SEARCH_SEM:
             async with httpx.AsyncClient(
-                timeout=httpx.Timeout(6.5, connect=3.0),
+                timeout=httpx.Timeout(18.0, connect=6.0, pool=6.0),
                 follow_redirects=True,
                 headers={
                     "User-Agent": UA,
-                    "Accept": "application/json",
-                    "Accept-Language": "fa-IR,fa;q=0.9",
+                    "Accept": "application/json, text/plain, */*",
+                    "Accept-Language": "fa-IR,fa;q=0.9,en;q=0.7",
+                    "Referer": "https://torob.com/",
+                    "Origin": "https://torob.com",
                 },
             ) as client:
                 r = await client.get(
@@ -92,7 +94,7 @@ async def _direct_torob(query: str, max_price: int, limit: int) -> list[dict]:
             _STATS["direct_ok"] += 1
         return out
 
-    result = await _with_retry(_do, source="torob")
+    result = await _with_retry(_do, source="torob", max_attempts=3, base_delay=0.5)
     return result if isinstance(result, list) else []
 
 
