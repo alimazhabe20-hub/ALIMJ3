@@ -544,7 +544,43 @@ async def try_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE, te
             await message.reply_text("⏸ AI این گروه خاموش است. ادمین: /groupsettings")
             return True
         if group_fast_path_enabled(chat.id):
-            from bot.handlers.group_parts.fast_path import run_fast_path
+            from bot.handlers.group_parts.fast_path import run_fast_path, detect_fast_intent
+            intent = detect_fast_intent(prompt)
+            status_msg = None
+            # برای خرید (کند) پیام زنده بفرست تا گروه حس انتظار نداشته باشد
+            if intent == "shop":
+                try:
+                    from bot.handlers.group_parts.group_ui import shop_searching
+                    q_hint = prompt or ""
+                    for pref in ("ربات", "هوشمند", "!"):
+                        if q_hint.strip().startswith(pref):
+                            q_hint = q_hint.strip()[len(pref):].strip()
+                    status_msg = await message.reply_text(
+                        shop_searching(q_hint, stage=0),
+                        parse_mode="HTML",
+                        disable_web_page_preview=True,
+                    )
+                    # مرحلهٔ دوم بعد از کمی تأخیر کوتاه (غیرمسدودکننده با task سبک)
+                    try:
+                        import asyncio as _aio
+                        async def _bump():
+                            await _aio.sleep(2.2)
+                            if status_msg is None:
+                                return
+                            try:
+                                await status_msg.edit_text(
+                                    shop_searching(q_hint, stage=1),
+                                    parse_mode="HTML",
+                                    disable_web_page_preview=True,
+                                )
+                            except Exception:
+                                pass
+                        _aio.create_task(_bump())
+                    except Exception:
+                        pass
+                except Exception as _st_exc:
+                    logger.debug("shop status message failed: %s", _st_exc)
+                    status_msg = None
             fp = await run_fast_path(prompt)
             logger.info("group_reply fast_path result=%s", "HIT" if fp else "MISS")
             if fp:
@@ -558,6 +594,22 @@ async def try_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE, te
                         markup = kb_price()
                 except Exception:
                     markup = None
+                # اگر پیام وضعیت داریم، همان را به نتیجهٔ نهایی ویرایش کن
+                if status_msg is not None:
+                    try:
+                        await status_msg.edit_text(
+                            str(fp)[:4000],
+                            parse_mode="HTML",
+                            disable_web_page_preview=False if markup else True,
+                            reply_markup=markup,
+                        )
+                        return True
+                    except Exception as _ed_exc:
+                        logger.debug("shop status edit failed: %s", _ed_exc)
+                        try:
+                            await status_msg.delete()
+                        except Exception:
+                            pass
                 try:
                     await message.reply_text(
                         fp,
@@ -568,6 +620,12 @@ async def try_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE, te
                 except Exception:
                     await message.reply_text(str(fp)[:4000], reply_markup=markup)
                 return True
+            # جستجو نتیجه‌ای نداد — پیام وضعیت را پاک کن
+            if status_msg is not None:
+                try:
+                    await status_msg.delete()
+                except Exception:
+                    pass
     except Exception as exc:
         logger.warning("group_reply fast_path error: %s", exc)
 
