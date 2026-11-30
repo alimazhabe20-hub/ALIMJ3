@@ -621,18 +621,23 @@ async def _digikala_mcp_fallback(query: str, max_price: int, limit: int) -> list
 
 async def _direct_digikala(query: str, max_price: int, limit: int) -> list[dict]:
     if _circuit_is_open("digikala"):
+        # مدار باز: مستقیم سراغ آداپتر زنده، نه HTML کند
+        rows = await _digikala_mcp_fallback(query, max_price, limit)
+        if rows:
+            return rows
         return await _digikala_html_fallback(query, max_price, limit)
 
     async def _do() -> list[dict]:
+        # text-lenz اغلب products=[] برمی‌گرداند؛ v1/v3 از خارج ایران 404/timeout می‌دهند.
+        # timeout کوتاه تا سریع به آداپتر سوئیچ کنیم.
         endpoints = (
             "https://api.digikala.com/v1/search/text-lenz/",
-            "https://api.digikala.com/v3/search/",
             "https://api.digikala.com/v1/search/",
         )
         last_error = ""
         async with _SEARCH_SEM:
             async with httpx.AsyncClient(
-                timeout=httpx.Timeout(10.0, connect=4.0, pool=3.0),
+                timeout=httpx.Timeout(4.0, connect=2.5, pool=2.0),
                 follow_redirects=True,
                 headers={
                     "User-Agent": UA,
