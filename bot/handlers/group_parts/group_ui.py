@@ -84,6 +84,23 @@ def shop_card(body: str) -> str:
     return card("🛒 نتایج خرید", body)
 
 
+def shop_searching(query: str = "", *, stage: int = 0) -> str:
+    """پیام زنده هنگام جستجوی فروشگاهی در گروه."""
+    q = esc((query or "").strip()[:40] or "محصول")
+    stages = (
+        "در حال جستجو در دیجی‌کالا و ترب…",
+        "دارم قیمت‌های زنده را جمع می‌کنم…",
+        "تقریباً آماده‌ست، دارم مقایسه می‌کنم…",
+    )
+    line = stages[max(0, min(stage, len(stages) - 1))]
+    body = (
+        f"🔍 برای «{q}»\n"
+        f"{line}\n\n"
+        "<i>چند لحظه صبر کن…</i>"
+    )
+    return card("🛒 خرید", body)
+
+
 def shop_links(query: str) -> str:
     q = quote((query or "").strip()[:80])
     label = esc((query or "").strip()[:50] or "جستجو")
