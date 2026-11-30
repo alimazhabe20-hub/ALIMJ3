@@ -369,14 +369,23 @@ async def run_fast_path(text: str) -> Optional[str]:
                 result = None
             # فقط وقتی نتیجه واقعی و مفید بود جواب بده
             if result and len(str(result)) > 40 and "کامل نبود" not in str(result):
-                bad = (
-                    ("پیدا نشد" in str(result))
-                    or ("مشخص نیست" in str(result))
-                    or ("قابل‌اعتماد" in str(result) and "پیدا نشد" in str(result))
-                    or ("نتیجهٔ زنده و قابل‌اعتماد پیدا نشد" in str(result))
+                rs = str(result)
+                # نتیجهٔ موفق معمولاً قیمت تومان یا چند آیتم شماره‌دار دارد
+                looks_successful = (
+                    "تومان" in rs
+                    or "**1." in rs
+                    or "💰" in rs
+                    or "نتایج خرید" in rs
+                )
+                # فقط پیام‌های واقعاً خالی را رد کن — نه یادداشت‌های فرعی مثل موبونیوز
+                bad = (not looks_successful) and (
+                    ("نتیجه قابل‌اعتماد از منابع زنده پیدا نشد" in rs)
+                    or ("نتیجهٔ قابل‌اعتماد" in rs and "پیدا نشد" in rs)
+                    or ("نتیجهٔ زنده و قابل‌اعتماد پیدا نشد" in rs)
+                    or (rs.strip().startswith("⚠️") and "پیدا نشد" in rs)
                 )
                 if not bad:
-                    body = str(result)[:3500]
+                    body = rs[:3500]
                     # خروجی موتور خرید Markdown است؛ برای گروه به HTML نزدیک کن
                     body = (
                         body.replace("**", "")
