@@ -2236,8 +2236,13 @@ async def search_shopping(
         }
         # یک منبع معتبر (ترب/دیجی‌کالا) با حداقل ۳ نتیجه قیمت‌دار کافی است
         # تا وقتی دیجی‌کالا از خارج ایران قطع است، خروجی خالی نماند
+        # نرمال‌سازی برچسب منبع (حذف ZWNJ) برای مقایسه پایدار
+        def _src_norm(s: str) -> str:
+            return str(s or "").replace("\u200c", "").replace("\u200f", "").strip()
+
+        _trusted_labels = {"ترب", "دیجیکالا", "شاپینو"}
         _trusted_single = any(
-            s in ("ترب", "دیجی‌کالا", "شاپینو") for s in _src_set
+            _src_norm(s) in _trusted_labels for s in _src_set
         ) and len(_direct_priced) >= max(3, min(max_results, 5))
         if not domain:
             _fast_enough = (
@@ -2246,6 +2251,16 @@ async def search_shopping(
             )
         else:
             _fast_enough = len(_direct_priced) >= max(3, min(max_results, 5))
+        # اگر نتایج مستقیم API کافی است، همان را مبنای ادامه قرار بده
+        # تا مسیرهای کند/شکننده بعدی نتوانند لیست را خالی کنند
+        if _fast_enough and _direct_priced:
+            rows = list(_direct_priced)
+            logger.info(
+                "shopping direct fast-enough q=%r n=%d sources=%s",
+                clean[:40],
+                len(rows),
+                ",".join(sorted(_src_set)),
+            )
         # اگر فقط یک منبع پر شد و هنوز کافی نیست، منبع دوم را اجباری بگیر
         if not domain and not foreign and len(_src_set) < 2 and not _fast_enough:
             try:
@@ -2499,6 +2514,13 @@ async def search_shopping(
 
     if not rows:
         _STATS["empty"] += 1
+        logger.warning(
+            "shopping empty after filters q=%r max_price=%s domain=%s "
+            "(providers may have returned rows that were all filtered)",
+            (clean or raw)[:60],
+            max_price or 0,
+            domain or "all",
+        )
         from urllib.parse import quote as _quote
         q_for_link = str(clean or raw or "").strip() or "محصول"
         qlink = _quote(q_for_link[:80])
