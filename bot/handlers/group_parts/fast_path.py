@@ -53,6 +53,73 @@ _CRYPTO_MAP = {
 }
 
 
+_FA_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+
+
+def _to_float_fa(raw: str) -> float | None:
+    s = str(raw or "").strip().translate(_FA_DIGITS).replace(",", ".").replace("٫", ".")
+    try:
+        v = float(s)
+        return v if v > 0 else None
+    except Exception:
+        return None
+
+
+def _parse_gold_grams(text: str) -> float | None:
+    """استخراج وزن طلا به گرم از متن‌هایی مثل 0.15 طلا / ۲ گرم طلا / نیم گرم."""
+    if not text:
+        return None
+    t = str(text).strip().translate(_FA_DIGITS)
+    t = t.replace("ي", "ی").replace("ك", "ک")
+    # حذف خطاب به ربات
+    t = re.sub(r"^(?:ربات|هوشمند|!)\s*", "", t, flags=re.I).strip()
+
+    word_map = {
+        "نیم": 0.5, "نصف": 0.5, "نصفه": 0.5,
+        "ربع": 0.25, "یک": 1.0, "یه": 1.0, "دو": 2.0, "سه": 3.0,
+        "چهار": 4.0, "پنج": 5.0, "شش": 6.0, "شیش": 6.0,
+        "هفت": 7.0, "هشت": 8.0, "نه": 9.0, "ده": 10.0,
+    }
+
+    # 0.15 طلا / 0.15 گرم طلا / ۲ گرم طلا
+    m = re.search(
+        r"(?:^|\s)(\d+(?:[./]\d+)?)\s*(?:گرم(?:ی)?\s*)?(?:طلا|گلد|gold)\b",
+        t,
+        re.I,
+    )
+    if m:
+        return _to_float_fa(m.group(1))
+
+    # طلا 0.15 / طلای 2 گرم
+    m = re.search(
+        r"(?:طلا|گلد|gold)\s*(?:ی|یِ)?\s*(\d+(?:[./]\d+)?)\s*(?:گرم)?",
+        t,
+        re.I,
+    )
+    if m:
+        return _to_float_fa(m.group(1))
+
+    # نیم گرم طلا / دو گرم طلا
+    m = re.search(
+        r"(نیم|نصف|نصفه|ربع|یک|یه|دو|سه|چهار|پنج|شش|شیش|هفت|هشت|نه|ده)"
+        r"\s*(?:گرم(?:ی)?)?\s*(?:طلا|گلد|gold)\b",
+        t,
+        re.I,
+    )
+    if m:
+        return float(word_map.get(m.group(1), 0) or 0) or None
+
+    # فقط عدد اعشاری کوچک + طلا در متن کوتاه (مثل «0.15 طلا»)
+    if re.search(r"طلا|گلد|gold", t, re.I) and len(t) <= 40:
+        m = re.search(r"(\d+[./]\d+|\d+)", t)
+        if m:
+            v = _to_float_fa(m.group(1))
+            # وزن معقول برای جواهرات/سکه کوچک
+            if v is not None and 0.01 <= v <= 500:
+                return v
+    return None
+
+
 def detect_fast_intent(text: str) -> Optional[str]:
     """برگرداندن نوع fast-path یا None."""
     if not text:
@@ -70,7 +137,10 @@ def detect_fast_intent(text: str) -> Optional[str]:
         return "analyze_gold"
     if re.search(r"تحلیل\s*(?:بیتکوین|بیت‌کوین|اتریوم|btc|eth)|(?:بیتکوین|btc)\s*را?\s*تحلیل", t, re.I):
         return "analyze_crypto"
-    # طلا
+    # ماشین‌حساب وزن طلا: 0.15 طلا / ۲ گرم طلا / نیم گرم طلا
+    if _parse_gold_grams(t) is not None:
+        return "gold_grams"
+    # طلا (قیمت هر گرم)
     if re.search(r"قیمت\s*طلا|طلای\s*۱۸|گرم\s*۱۸|طلا\s*چند", t, re.I):
         return "gold"
     # کریپتو ساده
@@ -240,6 +310,57 @@ async def run_fast_path(text: str) -> Optional[str]:
                 f"<i>منبع: TGJU · به‌روز</i>"
             )
             _cache_set("gold", msg)
+            return msg
+
+        if intent == "gold_grams":
+            grams = _parse_gold_grams(text)
+            if not grams:
+                return None
+            from bot.api.tgju import get_gold18_price, get_dollar_price
+            import asyncio
+            gold_rial, dollar_rial = await asyncio.gather(
+                get_gold18_price(),
+                get_dollar_price(),
+                return_exceptions=True,
+            )
+            if isinstance(gold_rial, Exception) or not gold_rial:
+                return None
+            # TGJU معمولاً ریال می‌دهد؛ نمایش تومان
+            gold_toman = int(gold_rial) // 10 if int(gold_rial) > 100_000 else int(gold_rial)
+            pure_toman = int(round(grams * gold_toman))
+            # حداقل خرید بدون اجرت با مالیات ارزش‌افزوده ~۹٪
+            with_tax_toman = int(round(pure_toman * 1.09))
+
+            dollar_line = ""
+            tax_dollar_line = ""
+            if not isinstance(dollar_rial, Exception) and dollar_rial:
+                dollar_toman = int(dollar_rial) // 10 if int(dollar_rial) > 100_000 else int(dollar_rial)
+                if dollar_toman > 0:
+                    pure_usd = pure_toman / dollar_toman
+                    tax_usd = with_tax_toman / dollar_toman
+                    dollar_line = f"💵 <b>{pure_usd:,.2f}$</b>\n"
+                    tax_dollar_line = f"💵 <b>{tax_usd:,.2f}$</b>\n"
+
+            grams_txt = f"{grams:g}" if grams != int(grams) else str(int(grams))
+            from datetime import datetime
+            try:
+                from zoneinfo import ZoneInfo
+                now = datetime.now(ZoneInfo("Asia/Tehran")).strftime("%Y/%m/%d | %H:%M:%S")
+            except Exception:
+                now = datetime.now().strftime("%Y/%m/%d | %H:%M:%S")
+
+            msg = (
+                f"💰 <b>{grams_txt} گرم طلای ۱۸:</b>\n"
+                f"{dollar_line}"
+                f"💶 <b>{pure_toman:,}</b> تومان\n\n"
+                f"💰 <b>حداقل خرید بدون اجرت (با مالیات ۹٪):</b>\n"
+                f"{tax_dollar_line}"
+                f"💶 <b>{with_tax_toman:,}</b> تومان\n\n"
+                f"🕒 {now}\n\n"
+                f"<i>نرخ هر گرم: {_fmt_toman(gold_toman)} تومان · منبع: TGJU</i>\n"
+                f"<i>نرخ بازار ممکن است با تأخیر به‌روز شود.</i>"
+            )
+            _cache_set(f"gold_grams:{grams_txt}", msg)
             return msg
 
         if intent.startswith("crypto:"):
