@@ -665,6 +665,16 @@ async def _text_handler_inner(update: Update, context: ContextTypes.DEFAULT_TYPE
             context.user_data.pop("waiting_for", None)
             waiting = None
         else:
+            async def _h_istikhara_page(update, context, text, user_id):
+                from bot.features.religious.istikhara import istikhara_by_page
+                context.user_data.pop("waiting_for", None)
+                track_usage(user_id, "istikhara_page_do")
+                await update.message.reply_text(
+                    istikhara_by_page(text),
+                    reply_markup=get_religious_keyboard(),
+                    parse_mode="HTML",
+                )
+
             handlers = {
                 "date_convert": _h_date_convert, "age_calc": _h_age_calc,
                 "birthday": _h_birthday, "zodiac": _h_zodiac, "lunar": _h_lunar,
@@ -676,6 +686,7 @@ async def _text_handler_inner(update: Update, context: ContextTypes.DEFAULT_TYPE
                 "count_text": _h_count_text,
                 "font_text": _h_font_text, "font_all": _h_font_all,
                 "economic_calendar": _h_economic_calendar,
+                "istikhara_page": _h_istikhara_page,
             }
             fn = handlers.get(waiting)
             if fn:
@@ -1030,9 +1041,25 @@ async def _text_handler_inner(update: Update, context: ContextTypes.DEFAULT_TYPE
         track_usage(user_id, "istikhara")
         context.user_data["waiting_for"] = "istikhara_confirm"
         await update.message.reply_text(istikhara_intro(), reply_markup=ReplyKeyboardMarkup(
-            [[KeyboardButton("🙏 استخاره بگیر")], [KeyboardButton("🔙 بازگشت به مذهبی")]],
+            [
+                [KeyboardButton("🙏 استخاره بگیر"), KeyboardButton("📖 جواب استخاره")],
+                [KeyboardButton("🔙 بازگشت به مذهبی")],
+            ],
             resize_keyboard=True
         )); return
+    if text in ("📖 جواب استخاره", "جواب استخاره"):
+        track_usage(user_id, "istikhara_page")
+        context.user_data["waiting_for"] = "istikhara_page"
+        from bot.features.religious.istikhara import istikhara_page_prompt
+        await update.message.reply_text(
+            istikhara_page_prompt(),
+            reply_markup=ReplyKeyboardMarkup(
+                [[KeyboardButton("🔙 بازگشت به مذهبی")]],
+                resize_keyboard=True,
+            ),
+            parse_mode="HTML",
+        )
+        return
     if text == "🙏 استخاره بگیر":
         context.user_data.pop("waiting_for", None)
         track_usage(user_id, "istikhara_do")

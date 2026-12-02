@@ -25,9 +25,25 @@ async def handle_religious_menu(update, context, text, user_id, city=None, first
         track_usage(user_id, "istikhara")
         context.user_data["waiting_for"] = "istikhara_confirm"
         await update.message.reply_text(istikhara_intro(), reply_markup=ReplyKeyboardMarkup(
-            [[KeyboardButton("🙏 استخاره بگیر")], [KeyboardButton("🔙 بازگشت به مذهبی")]],
+            [
+                [KeyboardButton("🙏 استخاره بگیر"), KeyboardButton("📖 جواب استخاره")],
+                [KeyboardButton("🔙 بازگشت به مذهبی")],
+            ],
             resize_keyboard=True
         )); return
+    if text in ("📖 جواب استخاره", "جواب استخاره"):
+        track_usage(user_id, "istikhara_page")
+        context.user_data["waiting_for"] = "istikhara_page"
+        from bot.features.religious.istikhara import istikhara_page_prompt
+        await update.message.reply_text(
+            istikhara_page_prompt(),
+            reply_markup=ReplyKeyboardMarkup(
+                [[KeyboardButton("🔙 بازگشت به مذهبی")]],
+                resize_keyboard=True,
+            ),
+            parse_mode="HTML",
+        )
+        return
     if text == "🙏 استخاره بگیر":
         context.user_data.pop("waiting_for", None)
         track_usage(user_id, "istikhara_do")
