@@ -119,7 +119,8 @@ def get_religious_keyboard():
         [
             [KeyboardButton("🕋 قبله‌نما"), KeyboardButton("📿 اذکار روز")],
             [KeyboardButton("📖 آیه و حدیث"), KeyboardButton("🕌 مناسبت مذهبی")],
-            [KeyboardButton("🙏 استخاره"), KeyboardButton("🔔 تنظیم اذان")],
+            [KeyboardButton("🙏 استخاره"), KeyboardButton("📖 جواب استخاره")],
+            [KeyboardButton("🔔 تنظیم اذان")],
             [KeyboardButton("🔙 بازگشت به بیشتر")],
         ],
         resize_keyboard=True,
