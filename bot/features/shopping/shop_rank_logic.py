@@ -11,6 +11,10 @@ except Exception:  # pragma: no cover
     import logging
     logger = logging.getLogger("rooze_ziba")
 
+from bot.features.shopping.shop_source_maps import (  # noqa: F401
+    IRAN_SITES, FOREIGN_ALIASES, IRAN_ALIASES, TRUST, SOURCES,
+    _SOURCE_SEARCH_URLS, INSTA_KEYWORDS,
+)
 from bot.features.shopping.shop_price_rules import *  # noqa: F401,F403
 from bot.features.shopping.shop_intent_match import *  # noqa: F401,F403
 

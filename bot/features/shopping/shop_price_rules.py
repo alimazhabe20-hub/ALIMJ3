@@ -10,6 +10,10 @@ try:
 except Exception:  # pragma: no cover
     import logging
     logger = logging.getLogger("rooze_ziba")
+from bot.features.shopping.shop_source_maps import (  # noqa: F401
+    IRAN_SITES, FOREIGN_ALIASES, IRAN_ALIASES, TRUST, SOURCES,
+    _SOURCE_SEARCH_URLS, INSTA_KEYWORDS,
+)
 
 __all__ = ['_digits', '_parse_price', '_looks_like_phone', '_normalize_market_price', '_filter_price_outliers', '_price_from_text', '_currency_and_price', '_normalize_availability', '_domain', '_source_for_url']
 
