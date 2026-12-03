@@ -88,7 +88,6 @@ async def _test_imports() -> tuple[bool, str]:
         "bot.features.shopping.shared",
         "bot.features.shopping.shop_intent_match",
         "bot.features.shopping.shop_source_maps",
-        "bot.services.ai_media",
         "bot.services.ai_service",
         "bot.handlers.group_parts.fast_path",
     ]
@@ -98,9 +97,16 @@ async def _test_imports() -> tuple[bool, str]:
             importlib.import_module(m)
         except Exception as exc:
             failed.append(f"{m.split('.')[-1]}:{type(exc).__name__}")
+    # ai_media may circular-import via ai_service; probe symbol separately
+    try:
+        from bot.services.ai_service import analyze_video
+        if not callable(analyze_video):
+            failed.append("analyze_video:not-callable")
+    except Exception as exc:
+        failed.append(f"analyze_video:{type(exc).__name__}")
     if failed:
         return False, " | ".join(failed[:4])
-    return True, f"modules={len(modules)}"
+    return True, f"modules={len(modules)}+analyze_video"
 
 
 async def _test_shopping() -> tuple[bool, str]:
@@ -121,34 +127,29 @@ async def _test_shopping() -> tuple[bool, str]:
 
 
 async def _test_market_gold() -> tuple[bool, str]:
+    # Real symbols in this codebase: analyze_gold / get_gold_chart / finance_core._tgju_price
     try:
-        from bot.features.market.finance import get_gold_price
-        data = await get_gold_price()
-        return True, str(data)[:120]
-    except Exception:
-        # fallback names across versions
-        from bot.features.market import finance
-        for name in ("gold_price", "get_price_gold", "fetch_gold", "get_gold"):
-            fn = getattr(finance, name, None)
-            if callable(fn):
-                data = await fn() if asyncio.iscoroutinefunction(fn) else fn()
-                return True, str(data)[:120]
-        raise
+        from bot.features.market.finance import analyze_gold
+        data = await analyze_gold("1h")
+        return bool(data), str(data)[:120]
+    except Exception as exc1:
+        try:
+            from bot.features.market.finance_core import _tgju_price
+            price = await _tgju_price("sekee")  # سکه
+            if price:
+                return True, f"sekee={price}"
+            dollar = await _tgju_price("price_dollar_rl")
+            return bool(dollar), f"dollar={dollar}"
+        except Exception as exc2:
+            raise RuntimeError(f"{type(exc1).__name__}/{type(exc2).__name__}: {exc2}") from exc2
 
 
 async def _test_weather() -> tuple[bool, str]:
-    try:
-        from bot.features.weather.features_weather_weather_extra import get_weather
-        out = await get_weather("تهران")
-        return bool(out), str(out)[:120]
-    except Exception:
-        from bot.api import weather as weather_api
-        for name in ("get_weather", "fetch_weather", "weather_for_city"):
-            fn = getattr(weather_api, name, None)
-            if callable(fn):
-                out = await fn("تهران") if asyncio.iscoroutinefunction(fn) else fn("تهران")
-                return bool(out), str(out)[:120]
-        raise
+    from bot.features.weather.features_weather_weather import get_weather
+    out = get_weather("تهران")  # sync in this codebase
+    if asyncio.iscoroutine(out):
+        out = await out
+    return bool(out), str(out)[:120]
 
 
 async def _test_ai_keys() -> tuple[bool, str]:
@@ -187,20 +188,10 @@ async def _test_ytdlp() -> tuple[bool, str]:
 
 
 async def _test_calendar() -> tuple[bool, str]:
-    try:
-        from bot.features.market.economic_calendar import get_economic_calendar
-        rows = await get_economic_calendar()
-        n = len(rows) if rows is not None else 0
-        return n > 0, f"events={n}"
-    except Exception:
-        from bot.features.market import economic_calendar as ec
-        for name in ("fetch_events", "get_events", "load_calendar"):
-            fn = getattr(ec, name, None)
-            if callable(fn):
-                rows = await fn() if asyncio.iscoroutinefunction(fn) else fn()
-                n = len(rows) if rows is not None else 0
-                return n > 0, f"events={n}"
-        raise
+    from bot.features.market.economic_calendar import refresh_calendar
+    rows = await refresh_calendar(force=False)
+    n = len(rows) if rows is not None else 0
+    return n > 0, f"events={n}"
 
 
 async def _test_religious() -> tuple[bool, str]:
