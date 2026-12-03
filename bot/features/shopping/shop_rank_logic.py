@@ -265,8 +265,17 @@ def _rank(rows: list[dict], query: str, max_price: int) -> list[dict]:
         if avail == "ناموجود":
             continue
         rel = _relevance(title, query)
-        # آستانه پایین‌تر برای غیرموبایل (پوشاک/کفش) تا نتایج ترب حذف نشوند
-        _rel_min = 8 if not intent.get("phone") else 15
+        # آستانه پایین‌تر برای غیرموبایل؛ اگر نوع خاص (کارگو/جین) باشد سخت‌گیرانه‌تر
+        try:
+            must = _product_must_tokens(query)
+        except Exception:
+            must = []
+        if intent.get("phone"):
+            _rel_min = 15
+        elif must:
+            _rel_min = 18
+        else:
+            _rel_min = 8
         if (
             rel < _rel_min
             and not (

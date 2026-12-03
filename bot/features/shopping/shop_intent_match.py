@@ -18,7 +18,7 @@ from bot.features.shopping.shop_source_maps import (  # noqa: F401
 )
 from bot.features.shopping.shop_price_rules import *  # noqa: F401,F403
 
-__all__ = ['_clean_title', '_clean_query', '_fa_word_number', '_budget', '_foreign_requested', '_explicit_domain', '_exclusive_store', '_tokens', '_relevance', '_cache_key', '_shopping_intent', '_shopping_brand_match', '_wants_used', '_is_used_listing', '_shopping_product_match', '_shopping_model_key']
+__all__ = ['_clean_title', '_clean_query', '_product_must_tokens', '_title_has_product_token', '_fa_word_number', '_budget', '_foreign_requested', '_explicit_domain', '_exclusive_store', '_tokens', '_relevance', '_cache_key', '_shopping_intent', '_shopping_brand_match', '_wants_used', '_is_used_listing', '_shopping_product_match', '_shopping_model_key']
 
 def _clean_title(title: str) -> str:
     title = re.sub(r"\s+", " ", title or "").strip()
@@ -40,7 +40,9 @@ def _clean_query(text: str) -> str:
         r"پیدا\s*کن(?:ید)?|پیدا کن|جستجو کن|جستجو|بگرد|بگردون|دنبال|"
         r"پیدا\s*کن\s*برام|خرید|بخر|بخرم|قیمت|نرخ|چنده|چقدر|فروشگاه|فروشنده|"
         r"لینک|مقایسه|ارزان(?:ترین)?|بهترین|پیشنهاد|موجودی|موجود|چی\s*بخرم|چه\s*بخرم|"
-        r"می\s*تونی|میتونی|می‌تونی|بهم|به\s*من)",
+        r"می\s*تونی|میتونی|می‌تونی|بهم|به\s*من|"
+        r"میگردم|می‌گردم|می\s*گردم|میخوام|می‌خوام|میخواهم|می‌خواهم|"
+        r"دنبال(?:\s*یک|\s*یه)?|گشتم|بگرد|بگردون)",
         " ",
         q,
         flags=re.I,
@@ -265,12 +267,22 @@ def _relevance(title: str, query: str) -> float:
         "اپل": "apple", "apple": "apple",
         "آیفون": "iphone", "iphone": "iphone",
         "آنر": "honor", "honor": "honor",
+        "کارگو": "cargo", "cargo": "cargo",
+        "جین": "jeans", "jeans": "jeans",
+        "جاگر": "jogger", "jogger": "jogger",
     }
     nq = {aliases.get(x, x) for x in qt}
     nt = {aliases.get(x, x) for x in tt}
     overlap = len(nq & nt) / max(1, len(nq))
     phrase = 25.0 if _clean_query(query).lower() in title.lower() else 0.0
-    return overlap * 100 + phrase
+    # پاداش توکن‌های خاص محصول
+    bonus = 0.0
+    for t in _product_must_tokens(query):
+        if _title_has_product_token(title, t) or t in title.lower():
+            bonus += 20.0
+        else:
+            bonus -= 15.0
+    return overlap * 100 + phrase + bonus
 
 
 def _cache_key(query: str, source: str, max_price: int, foreign: bool) -> str:
@@ -425,10 +437,73 @@ def _is_used_listing(text: str) -> bool:
     )
 
 
+
+# نوع محصول خاص (برای جلوگیری از «بنگال» وقتی کاربر «کارگو» خواسته)
+_GENERIC_PRODUCT_TOKENS = {
+    "شلوار", "لباس", "کفش", "کیف", "کاپشن", "مانتو", "پیراهن", "تیشرت", "تی‌شرت",
+    "مردانه", "زنانه", "بچگانه", "بچه‌گانه", "مدل", "پک", "عددی", "جفت", "ست",
+    "اصل", "جدید", "خرید", "فروش", "تومان", "تومن", "سایز", "رنگ", "مشکی", "سفید",
+    "آبی", "سبز", "قرمز", "کوتاه", "بلند", "زمستانی", "تابستانی", "بهاره",
+}
+_PRODUCT_TYPE_SYNONYMS = {
+    "کارگو": {"کارگو", "cargo", "cargos", "کارگوئی"},
+    "cargo": {"کارگو", "cargo", "cargos", "کارگوئی"},
+    "بنگال": {"بنگال", "bengal"},
+    "جاگر": {"جاگر", "jogger", "joggers", "جاگرز"},
+    "اسلش": {"اسلش", "slush", "slash"},
+    "جین": {"جین", "jeans", "لی", "لی‌وایز", "levis"},
+    "کتان": {"کتان", "cotton"},
+    "مام‌استایل": {"مام", "مام‌استایل", "momstyle", "mom"},
+    "بگ": {"بگ", "baggy"},
+    "کاپشن": {"کاپشن", "jacket", "کاپشن‌دار"},
+    "هودی": {"هودی", "hoodie", "هودی‌دار"},
+    "سوییشرت": {"سوییشرت", "سویشرت", "sweatshirt"},
+    "مانتو": {"مانتو", "manto"},
+    "کفش": {"کفش", "shoe", "sneakers", "کتونی", "کتانی"},
+    "کتونی": {"کتونی", "کتانی", "sneakers", "sneaker"},
+}
+
+
+def _product_must_tokens(query: str) -> list[str]:
+    """توکن‌های خاص محصول که باید در عنوان دیده شوند (نه کلمات خیلی عمومی)."""
+    q = _clean_query(query)
+    toks = []
+    for t in _tokens(q):
+        if len(t) < 3:
+            continue
+        if t in _GENERIC_PRODUCT_TOKENS:
+            continue
+        # عدد خالص بودجه نباشد
+        if t.isdigit():
+            continue
+        toks.append(t)
+    # اولویت با کلیدواژه‌های نوع محصول شناخته‌شده
+    ranked = []
+    for t in toks:
+        if t in _PRODUCT_TYPE_SYNONYMS or any(t in syns for syns in _PRODUCT_TYPE_SYNONYMS.values()):
+            ranked.insert(0, t)
+        else:
+            ranked.append(t)
+    # یکتا
+    seen = set()
+    out = []
+    for t in ranked:
+        if t not in seen:
+            seen.add(t)
+            out.append(t)
+    return out[:8]
+
+
+def _title_has_product_token(text: str, token: str) -> bool:
+    low = str(text or "").lower().replace("ي", "ی").replace("ك", "ک")
+    syns = _PRODUCT_TYPE_SYNONYMS.get(token, {token})
+    return any(s.lower() in low for s in syns if s)
+
+
 def _shopping_product_match(row: dict, query: str, intent: dict) -> bool:
     title = str(row.get("title") or "")
     snippet = str(row.get("snippet") or "")
-    text = f"{title} {snippet}".lower()
+    text = f"{title} {snippet}".lower().replace("ي", "ی").replace("ك", "ک")
     # پیش‌فرض: استوک/کارکرده حذف شود مگر کاربر صریحاً بخواهد
     if _is_used_listing(text) and not _wants_used(query):
         return False
@@ -444,6 +519,19 @@ def _shopping_product_match(row: dict, query: str, intent: dict) -> bool:
                 return False
     if intent.get("brand") and not _shopping_brand_match(text, intent["brand"]):
         return False
+
+    # پوشاک/کالای خاص: اگر کاربر نوع مشخص گفته (کارگو، جین، …) عنوان باید همان را داشته باشد
+    must = _product_must_tokens(query)
+    if must and not intent.get("phone"):
+        hits = sum(1 for t in must if _title_has_product_token(text, t) or t in text)
+        # حداقل یک توکن خاص؛ اگر چند تا بود حداقل نصف
+        need = 1 if len(must) == 1 else max(1, (len(must) + 1) // 2)
+        if hits < need:
+            return False
+        # اگر صریحاً کارگو خواسته، بنگال/جذبِ بدون کارگو رد شود
+        if any(t in ("کارگو", "cargo") for t in must):
+            if not _title_has_product_token(text, "کارگو"):
+                return False
     return True
 
 
