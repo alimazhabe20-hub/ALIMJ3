@@ -12,18 +12,18 @@ def _is_back_more(text):
 
 async def handle_basic_menu(update, context, text, user_id, city=None, first_name=None):
     if text in ("🏙 انتخاب شهر", "انتخاب شهر"):
-        await update.message.reply_text("🏙 کشور:", reply_markup=get_country_keyboard()); return
+        await update.message.reply_text("🏙 کشور:", reply_markup=get_country_keyboard()); return True
     if text in ("📅 تقویم", "تقویم"):
         t = get_today_tehran()
-        await update.message.reply_text(get_calendar_text(t.year, t.month, t.day, user_id), reply_markup=get_calendar_buttons(t.year, t.month, t.day, user_id)); return
+        await update.message.reply_text(get_calendar_text(t.year, t.month, t.day, user_id), reply_markup=get_calendar_buttons(t.year, t.month, t.day, user_id)); return True
     if text in ("🌍 زبان", "زبان"):
-        await update.message.reply_text("🌍 زبان:", reply_markup=get_language_keyboard()); return
+        await update.message.reply_text("🌍 زبان:", reply_markup=get_language_keyboard()); return True
     if text in ("➕ بیشتر", "بیشتر"):
-        await update.message.reply_text("➕ بخش را انتخاب کنید:", reply_markup=get_more_keyboard()); return
+        await update.message.reply_text("➕ بخش را انتخاب کنید:", reply_markup=get_more_keyboard()); return True
     if text in ("📥 دانلودر فایل", "دانلودر فایل", "دانلودر"):
         from bot.handlers.v71_handlers import downloader_entry_v71
         await downloader_entry_v71(update, context)
-        return
+        return True
     if text == "🤖 دستیار هوشمند":
         providers = enabled_providers()
         context.user_data["ai_mode"] = True
@@ -34,19 +34,19 @@ async def handle_basic_menu(update, context, text, user_id, city=None, first_nam
             f"سرویس‌های فعال: {provider_text}",
             reply_markup=get_ai_keyboard(user_id),
         )
-        return
+        return True
     if text == "📅 تاریخ و سن":
-        await update.message.reply_text("📅 تاریخ و سن:", reply_markup=get_date_tools_keyboard()); return
+        await update.message.reply_text("📅 تاریخ و سن:", reply_markup=get_date_tools_keyboard()); return True
     if text == "🕌 مذهبی":
-        await update.message.reply_text("🕌 مذهبی:", reply_markup=get_religious_keyboard()); return
+        await update.message.reply_text("🕌 مذهبی:", reply_markup=get_religious_keyboard()); return True
     if text == "💰 بازار":
-        await update.message.reply_text("💰 بازار:", reply_markup=get_market_keyboard()); return
+        await update.message.reply_text("💰 بازار:", reply_markup=get_market_keyboard()); return True
     if text == "🌤 هوا و مکان":
-        await update.message.reply_text("🌤 هوا و مکان:", reply_markup=get_weather_geo_keyboard()); return
+        await update.message.reply_text("🌤 هوا و مکان:", reply_markup=get_weather_geo_keyboard()); return True
     if text == "🛠 ابزارها":
-        await update.message.reply_text("🛠 ابزارها:", reply_markup=get_tools_keyboard()); return
+        await update.message.reply_text("🛠 ابزارها:", reply_markup=get_tools_keyboard()); return True
     if text == "🎮 سرگرمی":
-        await update.message.reply_text("🎮 سرگرمی:", reply_markup=get_fun_keyboard()); return
+        await update.message.reply_text("🎮 سرگرمی:", reply_markup=get_fun_keyboard()); return True
     if text in ("🎨 فونت", "فونت"):
         await update.message.reply_text(
             chr(10).join([
@@ -63,10 +63,10 @@ async def handle_basic_menu(update, context, text, user_id, city=None, first_nam
             ]),
             reply_markup=get_font_keyboard(),
             parse_mode="Markdown",
-        ); return
+        ); return True
 
     if text in ("📋 لیست فونت‌ها", "📋 لیست همه فونت‌ها"):
-        await update.message.reply_text(list_fonts(), reply_markup=get_font_keyboard(), parse_mode="Markdown"); return
+        await update.message.reply_text(list_fonts(), reply_markup=get_font_keyboard(), parse_mode="Markdown"); return True
     if text == "🇬🇧 فونت انگلیسی":
         await update.message.reply_text(
             chr(10).join([
@@ -77,7 +77,7 @@ async def handle_basic_menu(update, context, text, user_id, city=None, first_nam
             ]),
             reply_markup=get_font_en_keyboard(),
             parse_mode="Markdown",
-        ); return
+        ); return True
     if text == "🇮🇷 فونت فارسی":
         await update.message.reply_text(
             chr(10).join([
@@ -88,7 +88,7 @@ async def handle_basic_menu(update, context, text, user_id, city=None, first_nam
             ]),
             reply_markup=get_font_fa_keyboard(),
             parse_mode="Markdown",
-        ); return
+        ); return True
     if text == "🌈 همه فونت‌ها":
         context.user_data["waiting_for"] = "font_all"
         await update.message.reply_text(
@@ -102,7 +102,7 @@ async def handle_basic_menu(update, context, text, user_id, city=None, first_nam
             ]),
             reply_markup=get_font_keyboard(),
             parse_mode="Markdown",
-        ); return
+        ); return True
     if text == "🔙 بازگشت فونت":
         await update.message.reply_text(
             chr(10).join([
@@ -112,7 +112,7 @@ async def handle_basic_menu(update, context, text, user_id, city=None, first_nam
             ]),
             reply_markup=get_font_keyboard(),
             parse_mode="Markdown",
-        ); return
+        ); return True
     # انتخاب فونت از نام نمایشی
     name_to_key = {v: k for k, v in FONT_NAMES.items()}
     name_to_key.update({v[:18]: k for k, v in FONT_NAMES.items()})
@@ -130,9 +130,9 @@ async def handle_basic_menu(update, context, text, user_id, city=None, first_nam
             ]),
             reply_markup=get_font_keyboard(),
             parse_mode="Markdown",
-        ); return
+        ); return True
     if text == "👤 پروفایل":
-        await update.message.reply_text("👤 پروفایل:", reply_markup=get_profile_keyboard()); return
+        await update.message.reply_text("👤 پروفایل:", reply_markup=get_profile_keyboard()); return True
     if _is_back_more(text):
-        await update.message.reply_text("➕ منوی بیشتر:", reply_markup=get_more_keyboard()); return
+        await update.message.reply_text("➕ منوی بیشتر:", reply_markup=get_more_keyboard()); return True
     return False

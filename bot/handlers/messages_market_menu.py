@@ -54,14 +54,14 @@ async def handle_market_menu(update, context, text, user_id, city=None, first_na
                 text_ids.append(mtxt.message_id)
             context.user_data["market_analysis_text_ids"] = text_ids
             context.user_data["market_analysis_chat_id"] = update.effective_chat.id
-            return
+            return True
         except Exception as exc:
             logger.error("gold market button failed: %s", exc, exc_info=True)
             await update.message.reply_text(
                 "⚠️ دریافت تحلیل طلا موقتاً ناموفق بود؛ دوباره تلاش کنید.",
                 reply_markup=get_market_keyboard(), parse_mode="HTML",
             )
-            return
+            return True
     # تحلیل مستقیم طلا: کاربر می‌تواند فقط «gold»، «طلا»، «اونس»، «XAUUSD» یا عبارت تحلیلی مشابه را بفرستد.
     # این مسیر قبل از fallback عمومی اجرا می‌شود تا Gold هرگز به‌عنوان «نماد نامعتبر» پاسخ داده نشود.
     _gold_text = re.sub(r"[\s\u200c_/\-]+", "", text.lower())
@@ -117,11 +117,11 @@ async def handle_market_menu(update, context, text, user_id, city=None, first_na
                 text_ids.append(mtxt.message_id)
             context.user_data["market_analysis_text_ids"] = text_ids
             context.user_data["market_analysis_chat_id"] = update.effective_chat.id
-            return
+            return True
         except Exception as exc:
             logger.error("direct gold analysis failed: %s", exc, exc_info=True)
             await update.message.reply_text("⚠️ دریافت تحلیل طلا موقتاً ناموفق بود؛ دوباره تلاش کنید.", parse_mode="HTML")
-            return
+            return True
     # دکمه‌های تکی اذان (با ✅ یا ❌)
     _azan_btn_map = {
         "اذان صبح": "fajr",
@@ -135,10 +135,10 @@ async def handle_market_menu(update, context, text, user_id, city=None, first_na
             new_state = toggle_azan_prayer(user_id, key)
             status = "روشن" if new_state else "خاموش"
             await _show_azan_settings(update, user_id, city, note=f"{label} {status} شد.")
-            return
+            return True
     if text in ("🔙 بازگشت به مذهبی",):
         await update.message.reply_text("🕌 مذهبی:", reply_markup=get_religious_keyboard(), parse_mode="HTML")
-        return
+        return True
     # «دستیار خرید» قدیمی حذف شده؛ خرید اکنون بخشی از همان دستیار هوشمند است.
     if text in ("🛒 دستیار خرید", "دستیار خرید", "🛍 دستیار خرید"):
         context.user_data["ai_mode"] = True
@@ -147,19 +147,19 @@ async def handle_market_menu(update, context, text, user_id, city=None, first_na
             "🤖 دستیار هوشمند فعال است.\n\n"
             "اسم محصول، قیمت، لینک خرید یا عکس محصول را بفرست؛ خودم جستجوی فروشگاهی و مقایسه را انجام می‌دهم.",
         )
-        return
+        return True
     if text in ("💵 قیمت کامل بازار", "قیمت کامل بازار"):
         track_usage(user_id, "market")
         m = await update.message.reply_text("⏳ دریافت قیمت‌ها...", parse_mode="HTML")
         r = await full_market_prices()
         await m.edit_text(r)
-        await update.message.reply_text("💰", reply_markup=get_market_keyboard(), parse_mode="HTML"); return
+        await update.message.reply_text("💰", reply_markup=get_market_keyboard(), parse_mode="HTML"); return True
     if text in ("💎 ۲۰ ارز برتر کریپتو", "۲۰ ارز برتر کریپتو", "💎 ۳۰۰ ارز برتر کریپتو", "۳۰۰ ارز برتر کریپتو", "کریپتو"):
         track_usage(user_id, "crypto_top")
         m = await update.message.reply_text("⏳ دریافت لیست کریپتو...", parse_mode="HTML")
         r = await get_top_crypto(20)
         await m.edit_text(r)
-        await update.message.reply_text("💎", reply_markup=get_market_keyboard(), parse_mode="HTML"); return
+        await update.message.reply_text("💎", reply_markup=get_market_keyboard(), parse_mode="HTML"); return True
     if text in ("🔄 تبدیل ارز", "تبدیل ارز", "🔄 تبدیل ارز / کریپتو", "تبدیل ارز / کریپتو"):
         context.user_data["waiting_for"] = "currency"; track_usage(user_id, "currency")
         await update.message.reply_text(
@@ -175,11 +175,11 @@ async def handle_market_menu(update, context, text, user_id, city=None, first_na
             "• 100 usdt toman\n"
             "• ۲ بیتکوین",
             reply_markup=get_market_keyboard(), parse_mode="HTML"
-        ); return
+        ); return True
     if text in ("🗓 تقویم اقتصادی", "تقویم اقتصادی", "📅 تقویم اقتصادی"):
         track_usage(user_id, "economic_calendar")
         await _h_economic_calendar(update, context, text, user_id)
-        return
+        return True
     if text in ("📈 سود و ضرر", "سود و ضرر"):
         context.user_data["waiting_for"] = "profit"; track_usage(user_id, "profit")
         await update.message.reply_text(
@@ -210,7 +210,7 @@ async def handle_market_menu(update, context, text, user_id, city=None, first_na
 💡 واحد مهم نیست (تومان / دلار / …)
 فقط هر سه عدد با **یک واحد** باشند.""",
             reply_markup=get_market_keyboard(), parse_mode="HTML",
-        ); return
+        ); return True
     if text in (
         "📊 نمودار و تحلیل ارز دیجیتال",
         "نمودار و تحلیل ارز دیجیتال",
@@ -241,5 +241,5 @@ async def handle_market_menu(update, context, text, user_id, city=None, first_na
             "⚠️ صرفاً آموزشی است؛ توصیه سرمایه‌گذاری قطعی نیست.",
             reply_markup=get_market_keyboard(), parse_mode="HTML",
         )
-        return
+        return True
     return False
