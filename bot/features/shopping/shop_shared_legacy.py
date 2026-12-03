@@ -1,31 +1,7 @@
-"""Full shopping implementation body (moved from shared.py).
+"""Shopping engine implementation (legacy body extracted from shared.py).
 
-New code should prefer smaller modules once extracted; this file keeps
-behavior stable. Import path for the rest of the bot remains:
-  bot.features.shopping.shared
+Import path for the rest of the bot remains: bot.features.shopping.shared
 """
-"""هوش خرید بازار — Shopping Engine v3.2 (نسخه توسعه‌یافته)
-
-جستجوی زنده و چندفروشگاهی قیمت محصول در بازار ایران (پیش‌فرض)
-+ اینستاگرام + در صورت درخواست کاربر، منابع خارجی.
-
-قوانین:
-- بازار ایران پیش‌فرض است؛ منابع خارجی فقط با درخواست صریح فعال می‌شوند.
-- قیمت حدسی ارائه نمی‌شود؛ فقط قیمت استخراج‌شده از API یا صفحه محصول.
-- هیچ وابستگی اجباری به AI ندارد.
-- تاریخچه قیمت و هشدار قیمت پشتیبانی می‌شود.
-
-توسعه‌های v3.2:
-- Retry + Circuit Breaker + کش دو لایه
-- اولویت دیجی‌کالا، فیلتر استوک، اعتبار قیمت
-- Fallback HTML دیجی‌کالا
-- حداقل دو منبع در خروجی
-- اعتبارسنجی متقابل قیمت بین منابع
-- حالت پیشنهاد vs ارزان‌ترین
-- Value Score + اولویت رجیستری
-- خلاصه بودجه و جدول مقایسه مدل‌ها
-"""
-
 from __future__ import annotations
 
 import asyncio
