@@ -28,9 +28,17 @@ except Exception:  # pragma: no cover
     logger = logging.getLogger("rooze_ziba")
 
 # Extracted modules (unique names — single source for these helpers)
-from bot.features.shopping.shop_price_rules import *  # noqa: F401,F403
-from bot.features.shopping.shop_intent_match import *  # noqa: F401,F403
-from bot.features.shopping.shop_rank_logic import *  # noqa: F401,F403
+
+# Bind extracted helpers into this module namespace (including _private names)
+from bot.features.shopping import shop_price_rules as _shop_price_rules
+from bot.features.shopping import shop_intent_match as _shop_intent_match
+from bot.features.shopping import shop_rank_logic as _shop_rank_logic
+for _mod in (_shop_price_rules, _shop_intent_match, _shop_rank_logic):
+    for _name in dir(_mod):
+        if _name.startswith("__"):
+            continue
+        globals()[_name] = getattr(_mod, _name)
+del _mod, _name
 
 # ---------------------------------------------------------------------------
 # Optional Redis (graceful fallback)

@@ -14,6 +14,8 @@ except Exception:  # pragma: no cover
 from bot.features.shopping.shop_price_rules import *  # noqa: F401,F403
 from bot.features.shopping.shop_intent_match import *  # noqa: F401,F403
 
+__all__ = ['_cross_validate_prices', '_value_score', '_budget_profile_line', '_comparison_block', '_ensure_multi_source', '_query_variants', '_rank', '_ordered_source_names', '_diversify_shopping_rows']
+
 def _cross_validate_prices(rows: list[dict]) -> list[dict]:
     """اگر یک مدل در چند منبع باشد، قیمت پرت را جریمه/حذف می‌کند."""
     by_model: dict[str, list[dict]] = {}
