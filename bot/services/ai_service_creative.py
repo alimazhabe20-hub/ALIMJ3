@@ -67,7 +67,12 @@ async def analyze_video(
     *,
     mime: str = "video/mp4",
 ) -> str:
-    """تحلیل ویدیو با Gemini؛ برای فایل بزرگ یا خطای API از فریم‌های ffmpeg استفاده می‌کند."""
+    """تحلیل ویدیو با Gemini.
+
+    - ویدیوی سبک: آپلود مستقیم
+    - ویدیوی سنگین / خطای API: استخراج فریم با ffmpeg
+    - روی HTTP 404 مدل‌های جایگزین را امتحان می‌کند
+    """
     import base64
     import os
     import subprocess
@@ -75,48 +80,99 @@ async def analyze_video(
 
     text = (prompt or "").strip() or (
         "این ویدیو کوتاه را خلاصه و تحلیل کن: موضوع، افراد/اشیاء مهم، "
-        "متن یا گفتار شنیده‌شده، و نکات کلیدی."
+        "متن یا گفتار شنیده‌شده، و نکات کلیدی. به فارسی جواب بده."
     )
     keys = _next_keys("gemini")
     if not keys:
-        raise RuntimeError("برای تحلیل ویدیو به Gemini نیاز است.")
+        raise RuntimeError("برای تحلیل ویدیو به Gemini نیاز است (کلید تنظیم نشده).")
 
-    model = os.getenv("GEMINI_VIDEO_MODEL", "gemini-2.0-flash")
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     size = len(video_bytes or b"")
-    soft_limit = int(os.getenv("VIDEO_INLINE_MAX_BYTES", "12000000"))  # ~12MB
-    hard_frame_max = int(os.getenv("VIDEO_FRAME_SOURCE_MAX_BYTES", "80000000"))  # 80MB source for frame extract
+    soft_limit = int(os.getenv("VIDEO_INLINE_MAX_BYTES", "12000000"))
+    hard_frame_max = int(os.getenv("VIDEO_FRAME_SOURCE_MAX_BYTES", "80000000"))
 
-    async def _gemini_parts(parts: list) -> str:
-        payload = {
-            "contents": [{"role": "user", "parts": parts}],
-            "generationConfig": {"maxOutputTokens": MAX_OUTPUT},
-        }
-        if "GEMINI_SAFETY_SETTINGS" in globals():
-            payload["safetySettings"] = GEMINI_SAFETY_SETTINGS
+    def _candidate_models() -> list[str]:
+        ordered: list[str] = []
+        env_one = (os.getenv("GEMINI_VIDEO_MODEL") or "").strip()
+        if env_one:
+            ordered.append(env_one)
+        # مدل‌های متن/بینایی رایج‌تر (ترتیب اولویت)
+        for m in (
+            "gemini-2.0-flash",
+            "gemini-2.0-flash-001",
+            "gemini-1.5-flash",
+            "gemini-1.5-flash-latest",
+            "gemini-1.5-flash-8b",
+            "gemini-2.5-flash",
+            "gemini-1.5-pro",
+            "gemini-1.5-pro-latest",
+        ):
+            if m not in ordered:
+                ordered.append(m)
+        # مدل‌های پیکربندی‌شده ربات (ممکن است نسخه جدید/آزمایشی باشند)
+        try:
+            for m in models_for_provider("gemini"):
+                if m and m not in ordered:
+                    ordered.append(m)
+        except Exception:
+            pass
+        env_list = (os.getenv("GEMINI_MODELS") or "").replace(";", ",")
+        for m in [x.strip() for x in env_list.split(",") if x.strip()]:
+            if m not in ordered:
+                ordered.append(m)
+        return ordered
+
+    async def _gemini_parts(parts: list, *, models: list[str] | None = None) -> str:
+        models = models or _candidate_models()
         errors: list[str] = []
-        for key in keys:
-            try:
-                status, data = await _post_json(url, params={"key": key}, json=payload)
-                if status >= 400:
-                    if _is_quota_error(status, data):
-                        _mark_key_cooldown("gemini", key, daily=True)
-                    errors.append(f"HTTP {status}")
-                    # 503/429 → try next key, then frames
-                    continue
-                cands = (data or {}).get("candidates") or []
-                if not cands:
-                    errors.append("empty candidates")
-                    continue
-                content = cands[0].get("content") or {}
-                out = "".join(x.get("text", "") for x in (content.get("parts") or [])).strip()
-                if out:
-                    _advance_rr("gemini")
-                    return out
-                errors.append("empty text")
-            except Exception as e:
-                errors.append(str(e)[:150])
-        raise RuntimeError("تحلیل ویدیو ناموفق: " + " | ".join(errors[:4]))
+        saw_404 = False
+        for model in models:
+            url = (
+                "https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{model}:generateContent"
+            )
+            payload = {
+                "contents": [{"role": "user", "parts": parts}],
+                "generationConfig": {"maxOutputTokens": MAX_OUTPUT},
+            }
+            if "GEMINI_SAFETY_SETTINGS" in globals():
+                try:
+                    payload["safetySettings"] = GEMINI_SAFETY_SETTINGS
+                except Exception:
+                    pass
+            for key in keys:
+                try:
+                    status, data = await _post_json(url, params={"key": key}, json=payload)
+                    if status == 404:
+                        saw_404 = True
+                        errors.append(f"{model}:404")
+                        break  # مدل بعدی
+                    if status >= 400:
+                        if _is_quota_error(status, data):
+                            _mark_key_cooldown("gemini", key, daily=True)
+                        errors.append(f"{model}:HTTP {status}")
+                        continue
+                    cands = (data or {}).get("candidates") or []
+                    if not cands:
+                        errors.append(f"{model}:empty")
+                        continue
+                    content = cands[0].get("content") or {}
+                    out = "".join(
+                        x.get("text", "") for x in (content.get("parts") or [])
+                    ).strip()
+                    if out:
+                        _advance_rr("gemini")
+                        logger.info("analyze_video ok model=%s size=%s", model, size)
+                        return out
+                    errors.append(f"{model}:empty-text")
+                except Exception as e:
+                    errors.append(f"{model}:{str(e)[:80]}")
+            # اگر 404 بود سراغ مدل بعدی؛ برای بقیه هم مدل بعدی را امتحان می‌کنیم
+        hint = ""
+        if saw_404:
+            hint = " (نام مدل Gemini نامعتبر است؛ GEMINI_VIDEO_MODEL / GEMINI_MODELS را چک کن)"
+        raise RuntimeError(
+            "تحلیل ویدیو ناموفق: " + " | ".join(errors[:6]) + hint
+        )
 
     def _extract_frames(src: bytes, max_frames: int = 8) -> list[bytes]:
         frames: list[bytes] = []
@@ -124,7 +180,6 @@ async def analyze_video(
             inp = os.path.join(td, "input.mp4")
             with open(inp, "wb") as f:
                 f.write(src)
-            # هر ~۲–۳ ثانیه یک فریم، حداکثر max_frames، عرض حدود ۷۲۰
             out_pat = os.path.join(td, "f_%03d.jpg")
             cmd = [
                 "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
@@ -140,14 +195,13 @@ async def analyze_video(
                 raise RuntimeError(f"استخراج فریم ناموفق: {exc}") from exc
             for name in sorted(os.listdir(td)):
                 if name.startswith("f_") and name.endswith(".jpg"):
-                    p = os.path.join(td, name)
-                    with open(p, "rb") as fh:
+                    with open(os.path.join(td, name), "rb") as fh:
                         frames.append(fh.read())
         if not frames:
             raise RuntimeError("هیچ فریمی از ویدیو استخراج نشد.")
         return frames
 
-    # ۱) اگر کوچک است، خود ویدیو را بفرست
+    # ۱) آپلود مستقیم ویدیو (اگر حجم مناسب)
     if size and size <= soft_limit:
         try:
             parts = [
@@ -161,17 +215,18 @@ async def analyze_video(
             ]
             return await _gemini_parts(parts)
         except Exception as inline_exc:
-            # به فریم‌ها می‌رویم
             logger.warning("video inline analysis failed, trying frames: %s", inline_exc)
 
     if size > hard_frame_max:
         raise RuntimeError(
             f"ویدیو خیلی بزرگ است ({size // 1_000_000} مگ). "
-            "حد برای استخراج فریم حدود ۸۰ مگ است؛ نسخه کوتاه‌تر بفرست."
+            "نسخه کوتاه‌تر بفرست."
         )
 
-    # ۲) Fallback: چند فریم کلیدی
-    frames = _extract_frames(video_bytes, max_frames=int(os.getenv("VIDEO_ANALYZE_FRAMES", "8")))
+    # ۲) Fallback فریم
+    frames = _extract_frames(
+        video_bytes, max_frames=int(os.getenv("VIDEO_ANALYZE_FRAMES", "8"))
+    )
     parts = []
     for fb in frames:
         parts.append(
@@ -186,8 +241,7 @@ async def analyze_video(
         {
             "text": (
                 text
-                + "\n\n(چند فریم نمونه‌برداری‌شده از ویدیو؛ بر اساس همین تصاویر تحلیل کن. "
-                "اگر صدا در فریم‌ها نیست، روی محتوای تصویری تمرکز کن.)"
+                + "\n\n(چند فریم نمونه‌برداری‌شده از ویدیو؛ بر اساس همین تصاویر تحلیل کن.)"
             )
         }
     )
