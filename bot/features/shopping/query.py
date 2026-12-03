@@ -1,6 +1,3 @@
-from bot.features.shopping.shared import (
-    _clean_query, _budget, _explicit_domain, _exclusive_store,
-    _foreign_requested, _shopping_intent, _query_variants, _clean_title,
-)
-__all__ = ["_clean_query", "_budget", "_explicit_domain", "_exclusive_store",
-           "_foreign_requested", "_shopping_intent", "_query_variants", "_clean_title"]
+"""Query/intent helpers — points to extracted shop_intent_match."""
+from bot.features.shopping.shop_intent_match import *  # noqa: F401,F403
+from bot.features.shopping.shop_intent_match import _shopping_intent, _clean_query, _budget
