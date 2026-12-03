@@ -23,6 +23,14 @@ from bot.handlers.messages_routing import text_handler as _modular_text_handler
 # Legacy body (fallback if modular path errors)
 from bot.handlers import messages_legacy_body as _legacy
 
+# Helpers still imported by media_handlers / voice path (must stay on messages facade)
+from bot.handlers.messages_ai import (  # noqa: F401
+    _send_ai_answer,
+    _send_ai_voice,
+    _ask_ai_with_typing,
+    _apply_voice_chat_flags,
+)
+
 
 async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Dispatch user text: modular menus first, legacy only on unexpected failure."""
