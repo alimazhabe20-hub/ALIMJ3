@@ -396,9 +396,11 @@ async def handle_group_media(update, context, *, source_message=None, prompt: st
             err = str(exc or "")
             if "خیلی بزرگ" in err or "بزرگ است" in err:
                 tip = "⚠️ این ویدیو برای تحلیل خیلی حجیم است. یک نسخه کوتاه‌تر بفرست یا فقط چند ثانیه اول را کات کن."
+            elif "404" in err or "نام مدل" in err:
+                tip = "⚠️ مدل Gemini برای تحلیل ویدیو پیدا نشد. ادمین باید GEMINI_VIDEO_MODEL را روی یک مدل معتبر بگذارد (مثلاً gemini-2.0-flash)."
             elif "503" in err or "429" in err or "quota" in err.lower():
                 tip = "⚠️ سرویس تحلیل ویدیو الان شلوغ/قطع است. ۲۰–۳۰ ثانیه بعد دوباره «تحلیل» بزن."
-            elif "Gemini" in err or "gemini" in err:
+            elif "Gemini" in err or "gemini" in err or "کلید" in err:
                 tip = "⚠️ تحلیل ویدیو به Gemini وابسته است و الان در دسترس نبود. کمی بعد دوباره امتحان کن."
             else:
                 tip = "⚠️ تحلیل این رسانه انجام نشد. اگر ویدیو طولانی/سنگین است کوتاه‌تر بفرست، وگرنه چند ثانیه بعد دوباره درخواست کن."
