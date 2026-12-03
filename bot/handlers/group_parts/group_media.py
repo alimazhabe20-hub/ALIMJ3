@@ -393,7 +393,16 @@ async def handle_group_media(update, context, *, source_message=None, prompt: st
     except Exception as exc:
         logger.warning("group media processing failed chat=%s user=%s: %s", chat.id, user_id, exc)
         try:
-            await message.reply_text("⚠️ تحلیل این رسانه انجام نشد. لطفاً فایل کوتاه‌تر یا واضح‌تری بفرست و دوباره درخواست کن.")
+            err = str(exc or "")
+            if "خیلی بزرگ" in err or "بزرگ است" in err:
+                tip = "⚠️ این ویدیو برای تحلیل خیلی حجیم است. یک نسخه کوتاه‌تر بفرست یا فقط چند ثانیه اول را کات کن."
+            elif "503" in err or "429" in err or "quota" in err.lower():
+                tip = "⚠️ سرویس تحلیل ویدیو الان شلوغ/قطع است. ۲۰–۳۰ ثانیه بعد دوباره «تحلیل» بزن."
+            elif "Gemini" in err or "gemini" in err:
+                tip = "⚠️ تحلیل ویدیو به Gemini وابسته است و الان در دسترس نبود. کمی بعد دوباره امتحان کن."
+            else:
+                tip = "⚠️ تحلیل این رسانه انجام نشد. اگر ویدیو طولانی/سنگین است کوتاه‌تر بفرست، وگرنه چند ثانیه بعد دوباره درخواست کن."
+            await message.reply_text(tip)
         except Exception:
             pass
         return True
