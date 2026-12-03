@@ -1,5 +1,6 @@
 """Shopping helper module — extracted for maintainability."""
 from __future__ import annotations
+import hashlib
 
 import math
 import re

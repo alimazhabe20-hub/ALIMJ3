@@ -1,5 +1,6 @@
 """Shopping helper module — extracted for maintainability."""
 from __future__ import annotations
+from urllib.parse import urlparse
 
 import math
 import re
