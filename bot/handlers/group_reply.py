@@ -23,6 +23,43 @@ def reply_bot_target(message, context) -> bool:
     return bool(r and r.from_user and bot_id and r.from_user.id == bot_id)
 
 
+
+_VAGUE_MEDIA_RE = re.compile(
+    r"^\s*(?:ربات\s*)?(?:اینو?\s*)?(?:تحلیل(?:\s*کن|ش\s*کن|\s*کامل(?:[\u200c\s]*تر)?)?|توضیح(?:\s*بده)?|بررسی\s*کن|ببین|چیه)\s*[.!؟?]*\s*$",
+    re.I,
+)
+
+_RICH_VIDEO_PROMPT = (
+    "این ویدیو را به فارسی، کامل و خوانا تحلیل کن.\n"
+    "حتماً این بخش‌ها را پوشش بده (اگر در ویدیو هست):\n"
+    "1) موضوع و فضای کلی (طنز، آموزشی، خبری، ورزشی و ...)\n"
+    "2) صحنه و افراد/اشیاء مهم\n"
+    "3) دیالوگ، متن روی تصویر یا زیرنویس شنیده/دیده‌شده\n"
+    "4) نکته خنده‌دار یا پیام اصلی کلیپ\n"
+    "5) جمع‌بندی کوتاه در ۱–۲ خط\n"
+    "حدس بی‌پایه نزن؛ اگر چیزی مشخص نیست بگو مشخص نیست.\n"
+    "پاسخ را خیلی کوتاه ننویس؛ حداقل چند پاراگراف مفید باشد."
+)
+
+_RICH_IMAGE_PROMPT = (
+    "این تصویر را به فارسی کامل و دقیق تحلیل کن.\n"
+    "محتوا، متن داخل عکس، اشیاء، افراد، فضا و نکات مهم را بگو.\n"
+    "اگر متن خوانا هست آن را استخراج کن. پاسخ را خیلی کوتاه ننویس."
+)
+
+
+def _enrich_media_prompt(prompt: str, *, kind: str = "video") -> str:
+    """اگر کاربر فقط «تحلیل» گفته، پرامپت غنی بده؛ وگرنه درخواست خودش را حفظ کن."""
+    p = (prompt or "").strip()
+    rich = _RICH_VIDEO_PROMPT if kind == "video" else _RICH_IMAGE_PROMPT
+    if not p or _VAGUE_MEDIA_RE.match(p):
+        return rich
+    # درخواست کوتاه مثل «تحلیل» بعد از پاک شدن پیشوند
+    if len(p) <= 24 and re.search(r"^(?:تحلیل|توضیح|بررسی|ببین)", p, re.I):
+        return rich + "\n\nدرخواست کاربر: " + p
+    return p
+
+
 async def try_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE, text: str) -> bool:
     """
     Returns True if this update was handled as a group reply attempt.
@@ -329,7 +366,7 @@ async def try_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE, te
                         from bot.services.ai_service import analyze_video
                         result = await analyze_video(
                             vdata,
-                            prompt or "این ویدیو را کوتاه و دقیق تحلیل کن.",
+                            _enrich_media_prompt(prompt, kind="video"),
                             mime=vmime,
                         )
                         answer = str(result or "").strip()
@@ -387,7 +424,7 @@ async def try_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE, te
                     from bot.services.ai_service import ask_ai_media
                     result = await ask_ai_media(
                         user.id,
-                        prompt or "این تصویر را کامل و دقیق تحلیل کن. محتوا، متن داخل عکس، اشیاء و نکات مهم را بگو.",
+                        _enrich_media_prompt(prompt, kind="image"),
                         images=[(data, mime)],
                     )
                     if isinstance(result, tuple):
