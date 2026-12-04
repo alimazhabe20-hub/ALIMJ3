@@ -162,7 +162,14 @@ async def handle_group_media(update, context, *, source_message=None, prompt: st
         if source.video or source.video_note:
             notice = await message.reply_text("🎬 در حال بررسی ویدیو...")
             from bot.services.ai_service import analyze_video
-            result = await analyze_video(data, (caption or "این ویدیو را به فارسی تحلیل و خلاصه کن.") + reply_context, mime=mime)
+            _cap = (caption or "").strip()
+            if not _cap or len(_cap) <= 24 and __import__("re").search(r"^(?:ربات\s*)?(?:تحلیل|توضیح|بررسی|ببین)", _cap, __import__("re").I):
+                _cap = (
+                    "این ویدیو را به فارسی، کامل و خوانا تحلیل کن. "
+                    "موضوع، صحنه، افراد/اشیاء، دیالوگ یا متن روی تصویر، نکته اصلی/طنز و جمع‌بندی را بگو. "
+                    "پاسخ را خیلی کوتاه ننویس."
+                )
+            result = await analyze_video(data, _cap + reply_context, mime=mime)
         elif source.voice or source.audio:
             notice = await message.reply_text("🎧 در حال تبدیل صدا به متن و تحلیل...")
             from bot.services.ai_service import speech_to_text, ask_ai
