@@ -75,10 +75,14 @@ async def _direct_torob(query: str, max_price: int, limit: int) -> list[dict]:
                 f"https://torob.com/p/{key}/" if key else ""
             )
             avail = _normalize_availability(str(item.get("availability") or ""))
+            from urllib.parse import urlparse
+            parsed_link = urlparse(link)
             if (
                 not title
                 or not price
-                or not link
+                or parsed_link.scheme != "https"
+                or parsed_link.hostname not in ("torob.com", "www.torob.com")
+                or not __import__("re").search(r"^/p/[a-z0-9-]+/?$", parsed_link.path or "", __import__("re").I)
                 or link in seen
                 or (max_price and price > max_price)
             ):
@@ -95,6 +99,8 @@ async def _direct_torob(query: str, max_price: int, limit: int) -> list[dict]:
                     "source": "ترب",
                     "availability": avail,
                     "_verified_direct": True,
+                    "_price_evidence": "torob_live_api",
+                    "_url_verified": True,
                 }
             )
             if len(out) >= limit:

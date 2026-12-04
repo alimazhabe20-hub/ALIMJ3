@@ -209,6 +209,12 @@ def _item_to_row(item: dict, query: str, max_price: int) -> dict | None:
             link = f"https://www.digikala.com/product/dkp-{pid}/"
     if not link:
         return None
+    # فقط URL محصول واقعی دیجی‌کالا؛ صفحه جستجو/دسته‌بندی محصول محسوب نمی‌شود.
+    from urllib.parse import urlparse
+    parsed_link = urlparse(link)
+    if (parsed_link.scheme != "https" or parsed_link.hostname not in ("www.digikala.com", "digikala.com")
+            or not re.search(r"/product/dkp-\d+", parsed_link.path or "")):
+        return None
     status = str(
         item.get("status")
         or item.get("availability")
@@ -227,6 +233,8 @@ def _item_to_row(item: dict, query: str, max_price: int) -> dict | None:
         "source": "دیجی‌کالا",
         "availability": _normalize_availability(status),
         "_verified_direct": True,
+        "_price_evidence": "digikala_live_api",
+        "_url_verified": True,
     }
 
 
@@ -354,6 +362,7 @@ def _parse_html_cards(soup: BeautifulSoup, query: str, max_price: int, limit: in
             "title": title, "url": href, "price": price,
             "seller": "دیجی‌کالا", "source": "دیجی‌کالا",
             "availability": "", "_verified_direct": True,
+            "_price_evidence": "digikala_live_html", "_url_verified": True,
         })
         if len(out) >= limit:
             break
@@ -417,6 +426,8 @@ async def _digikala_html_fallback(query: str, max_price: int, limit: int) -> lis
             x["source"] = "دیجی‌کالا"
             x["seller"] = x.get("seller") or "دیجی‌کالا"
             x["_verified_direct"] = True
+            x["_price_evidence"] = "digikala_product_jsonld"
+            x["_url_verified"] = True
             cleaned.append(x)
             if len(cleaned) >= limit:
                 break
@@ -605,6 +616,8 @@ async def _digikala_mcp_fallback(query: str, max_price: int, limit: int) -> list
                     str(item.get("status") or ("marketable" if item.get("in_stock", True) else "unavailable"))
                 ),
                 "_verified_direct": True,
+                "_price_evidence": "digikala_live_api",
+                "_url_verified": True,
             })
             if len(rows) >= limit:
                 break
