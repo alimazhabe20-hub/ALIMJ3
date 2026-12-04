@@ -34,7 +34,7 @@ async def search_shopping(
         batches = await asyncio.gather(*tasks, return_exceptions=True)
     # انتخاب منابع
     elif source in ("all", "همه", "تمام", "everywhere", "web"):
-        preferred = ["digikala", "torob", "snappshop", "technolife", "mobile", "emalls", "basalam", "digistyle", "modiseh", "instagram", "general"]
+        preferred = ["torob", "digikala", "snappshop", "technolife", "mobile", "emalls", "basalam", "digistyle", "modiseh", "instagram", "general"]
         selected = [s for s in preferred if s in SOURCES]
     else:
         selected = [s for s in source.replace(",", " ").split() if s in SOURCES]
@@ -79,15 +79,6 @@ async def search_shopping(
             url = (item.get("url") or "").strip()
             if not url or url in links:
                 continue
-            parsed = urlparse(url)
-            host = (parsed.hostname or "").lower().removeprefix("www.")
-            path = parsed.path or "/"
-            if parsed.scheme != "https":
-                continue
-            if host == "digikala.com" and not re.search(r"/product/dkp-\d+", path):
-                continue
-            if host == "torob.com" and not re.search(r"^/p/[a-z0-9-]+/?$", path, re.I):
-                continue
             # فیلتر لینک‌های بی‌ربط رایج
             low = url.lower()
             if any(
@@ -112,25 +103,9 @@ async def search_shopping(
     ]
     results = await asyncio.gather(*inspect_tasks, return_exceptions=True)
 
-    def _material_ok(title: str, hint: str = "") -> bool:
-        import re
-        q = query.lower().replace("ي", "ی").replace("ك", "ک")
-        text = f"{title} {hint}".lower().replace("ي", "ی").replace("ك", "ک")
-        natural_requested = bool(re.search(r"چرم\s*(?:طبیعی|اصل)|طبیعی\s*چرم|چرم\s*گاوی|تمام\s*چرم", q))
-        synthetic_requested = bool(re.search(r"چرم\s*(?:مصنوعی|صنعتی)|مصنوعی\s*چرم", q))
-        synthetic = bool(re.search(r"چرم\s*(?:مصنوعی|صنعتی)|مصنوعی\s*چرم|\bpu\b|\bpvc\b|polyurethane|پلی\s*اورتان", text, re.I))
-        natural = bool(re.search(r"چرم\s*(?:طبیعی|اصل)|طبیعی\s*چرم|چرم\s*گاوی|تمام\s*چرم|genuine\s+leather|real\s+leather", text, re.I))
-        if natural_requested:
-            return natural and not synthetic
-        if synthetic_requested:
-            return synthetic and not natural
-        return True
-
     clean: list[ProductResult] = []
     for x in results:
         if not isinstance(x, ProductResult):
-            continue
-        if not _material_ok(x.title, x.match_hint):
             continue
         if min_price and (x.price is None or x.price < min_price):
             continue
@@ -138,21 +113,26 @@ async def search_shopping(
             continue
         clean.append(x)
 
-    source_priority = {"digikala": 0, "torob": 1}
-    clean.sort(key=lambda x: (
-        source_priority.get(str(x.source or ""), 50),
-        -_score(x, variants),
-        x.price is None,
-        x.price or 10**18,
-    ))
+    clean.sort(key=lambda x: (-_score(x, variants), x.price is None, x.price or 10**18))
     clean = clean[:max_results]
     _save_history(clean)
 
     if not clean:
-        # لینک خامِ موتور جستجو هرگز به‌عنوان لینک محصولِ تأییدشده نمایش داده نشود.
-        if budget and _shopping_is_phone(query):
-            return f"برای بودجه حدود {budget:,} تومان جستجوی گوشی انجام شد، اما نتیجه قابل‌تأیید از منابع زنده برنگشت؛ قیمت یا لینک حدسی ارائه نمی‌کنم."
-        return f"برای «{query}» لینک محصولِ قابل‌دسترسی و قابل‌تأیید پیدا نشد؛ قیمت یا لینک حدسی ارائه نمی‌کنم."
+        # fallback به لینک‌های خام
+        fallback = list(links.values())[:max_results]
+        if not fallback:
+            if budget and _shopping_is_phone(query):
+                return f"برای بودجه حدود {budget:,} تومان جستجوی گوشی انجام شد، اما نتیجه قابل‌تأیید از منابع زنده برنگشت؛ قیمت حدسی ارائه نمی‌کنم."
+            return f"برای «{query}» نتیجه‌ای در فروشگاه‌ها، اینستاگرام و وب پیدا نشد."
+        lines = [
+            f"🔎 نتایج جستجو برای «{query}» (قیمت مستقیم استخراج نشد):",
+            "لینک‌های مرتبط از فروشگاه‌ها و اینستاگرام:",
+        ]
+        for i, x in enumerate(fallback, 1):
+            src = _source_for_url(x["url"])
+            label = SOURCES.get(src, SOURCES["general"])["label"]
+            lines.append(f"\n{i}. {x['title']}\n🏪 {label}\n🔗 {x['url']}")
+        return "\n".join(lines)
 
     # ساخت خروجی نهایی
     from datetime import datetime, timezone

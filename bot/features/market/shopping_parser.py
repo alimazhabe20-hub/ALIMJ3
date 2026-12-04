@@ -103,7 +103,7 @@ async def _inspect(url: str, title: str, snippet: str) -> ProductResult:
         ) as client:
             r = await client.get(url)
             if r.status_code >= 400:
-                return None
+                return result
         soup = BeautifulSoup(r.text, "html.parser")
 
         # JSON-LD اول
@@ -113,7 +113,6 @@ async def _inspect(url: str, title: str, snippet: str) -> ProductResult:
                 p, old, seller, avail, image, cur = _from_product(obj)
                 if p is not None:
                     result.price = p
-                    result.price_evidence = "product_jsonld_offer"
                 if old is not None and (result.price is None or old > result.price):
                     result.old_price = old
                 result.seller = seller or result.seller
@@ -134,8 +133,6 @@ async def _inspect(url: str, title: str, snippet: str) -> ProductResult:
                     meta.get("content") or meta.get("value"),
                     meta.get("contentCurrency", "") or "تومان",
                 )
-                if result.price is not None:
-                    result.price_evidence = "product_price_meta"
 
         # الگوهای متنی فارسی
         if result.price is None:
@@ -149,8 +146,6 @@ async def _inspect(url: str, title: str, snippet: str) -> ProductResult:
                 m = re.search(pat, text, re.I)
                 if m:
                     result.price, result.currency = _currency_and_price(m.group(1), "تومان")
-                    if result.price is not None:
-                        result.price_evidence = "product_page_text"
                     break
 
         # عنوان بهتر از og:title
@@ -162,5 +157,4 @@ async def _inspect(url: str, title: str, snippet: str) -> ProductResult:
 
     except Exception as exc:
         logger.debug("shopping inspect failed %s: %s", url, exc)
-        return None
     return result
