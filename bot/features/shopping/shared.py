@@ -947,6 +947,34 @@ def _shopping_product_match(row: dict, query: str, intent: dict) -> bool:
                 return False
     if intent.get("brand") and not _shopping_brand_match(text, intent["brand"]):
         return False
+
+    # پوشاک: کت‌وشلوار / دبل‌برست — جلوی نتایج نامرتبط (فقط شلوار زنانه و ...)
+    ql = str(query or "").lower().replace("ي", "ی").replace("ك", "ک")
+    tl = str(title or "").lower().replace("ي", "ی").replace("ك", "ک")
+    wants_suit = bool(re.search(r"کت\s*و?\s*شلوار|کت\s*شلوار|\bsuit\b", ql))
+    wants_db = bool(re.search(r"دبل\s*برست|دبل‌برست|double\s*breast", ql))
+    if wants_suit:
+        has_suit = bool(
+            re.search(
+                r"کت\s*و\s*شلوار|کت\s*شلوار|ست\s*کت(?:\s*و)?\s*شلوار|کت\s*و\s*شلوار|"
+                r"کت\s*شلوار|suit\s*set|\bsuit\b",
+                tl,
+            )
+        )
+        # فقط «شلوار ...» بدون کت → رد
+        only_pants = bool(re.search(r"شلوار", tl)) and not has_suit and not re.search(r"(?:^|\s)کت(?:\s|$)", tl)
+        if only_pants:
+            return False
+        # اگر کاربر زنانه نگفته، اقلام زنانه را برای کت‌وشلوار رد کن
+        if re.search(r"زنانه|بانوان|دخترانه", tl) and not re.search(r"زنانه|بانوان|دخترانه", ql):
+            return False
+        # اگر هیچ نشانه‌ای از کت/ست نیست و فقط لباس دیگر است
+        if not has_suit and not re.search(r"کت|جلیقه|دیپلمات|formal|suit", tl):
+            return False
+    if wants_db:
+        # سخت‌گیر نباش اگر عنوان ست کت‌وشلوار مردانه است؛ فقط اقلام کاملاً بی‌ربط حذف شده‌اند
+        # اما اگر عنوان فقط شلوار باشد بالاتر رد شده
+        pass
     return True
 
 
@@ -1508,6 +1536,18 @@ def _query_variants(query: str, budget: int) -> list[str]:
     q = _clean_query(query)
     variants = [q]
     intent = _shopping_intent(query)
+    # پوشاک: جستجوی دقیق‌تر برای کت‌وشلوار / دبل‌برست
+    ql = (q or "").lower().replace("ي", "ی").replace("ك", "ک")
+    if re.search(r"کت\s*و?\s*شلوار|کت\s*شلوار", ql):
+        if re.search(r"دبل\s*برست|دبل‌برست|double", ql):
+            variants += [
+                "کت و شلوار مردانه دبل برست",
+                "کت شلوار دبل برست مردانه",
+                "کت و شلوار شش دکمه مردانه",
+                "suit double breasted",
+            ]
+        elif not re.search(r"زنانه|بانوان|دخترانه", ql):
+            variants += ["کت و شلوار مردانه", "ست کت شلوار مردانه"]
     if budget:
         variants += [f"{q} تا {budget:,} تومان", f"{q} قیمت خرید", f"{q} فروشگاه"]
         # برای بودجه متوسط/بالا مدل‌های میان‌رده و بالارده را هم جستجو کن
@@ -1570,8 +1610,15 @@ def _rank(rows: list[dict], query: str, max_price: int) -> list[dict]:
         if avail == "ناموجود":
             continue
         rel = _relevance(title, query)
-        # آستانه پایین‌تر برای غیرموبایل (پوشاک/کفش) تا نتایج ترب حذف نشوند
-        _rel_min = 8 if not intent.get("phone") else 15
+        # آستانه: موبایل سخت‌گیرتر؛ پوشاک ست/کت‌وشلوار هم آستانه بالاتر
+        _ql = str(query or "")
+        _apparel_strict = bool(re.search(r"کت\s*و?\s*شلوار|دبل\s*برست|کت\s*شلوار", _ql, re.I))
+        if intent.get("phone"):
+            _rel_min = 15
+        elif _apparel_strict:
+            _rel_min = 20
+        else:
+            _rel_min = 8
         if (
             rel < _rel_min
             and not (
