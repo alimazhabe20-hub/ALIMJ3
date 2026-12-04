@@ -950,6 +950,48 @@ async def _search_rows_for_compare(query: str, user_id: int = 0) -> list:
 
 
 
+async def _verify_live_product_urls(rows: list[dict], limit: int = 12) -> list[dict]:
+    """Verify that selected product URLs currently resolve to a product page.
+
+    This is deliberately separate from API price provenance: a valid API price
+    does not prove that the linked product page is still reachable.
+    """
+    candidates = [r for r in rows if _valid_product_url(
+        str(r.get("url") or ""), str(r.get("source") or "")
+    )][:max(1, min(int(limit or 12), 12))]
+    if not candidates:
+        return []
+    sem = asyncio.Semaphore(5)
+    async with httpx.AsyncClient(
+        timeout=httpx.Timeout(7.0, connect=3.0),
+        follow_redirects=True,
+        headers={"User-Agent": UA, "Accept": "text/html,application/xhtml+xml,*/*;q=0.8"},
+    ) as client:
+        async def check(row: dict) -> bool:
+            async with sem:
+                try:
+                    response = await client.get(
+                        str(row.get("url")), headers={"Range": "bytes=0-4095"}
+                    )
+                    if response.status_code < 200 or response.status_code >= 400:
+                        return False
+                    final_url = str(response.url)
+                    if not _valid_product_url(final_url, str(row.get("source") or "")):
+                        return False
+                    ctype = str(response.headers.get("content-type") or "").lower()
+                    if ctype and "html" not in ctype and "text" not in ctype:
+                        return False
+                    row["_url_verified"] = True
+                    row["_url_status"] = int(response.status_code)
+                    return True
+                except Exception as exc:
+                    logger.debug("shopping product URL check failed %s: %s", row.get("url"), exc)
+                    return False
+        checks = await asyncio.gather(*(check(row) for row in candidates), return_exceptions=True)
+    accepted = {id(row) for row, ok in zip(candidates, checks) if ok is True}
+    return [r for r in candidates if id(r) in accepted]
+
+
 async def search_shopping(
     query: str = "",
     source: str = "all",
@@ -977,7 +1019,7 @@ async def search_shopping(
         clean = raw
     intent = _shopping_intent(raw)
 
-    key = _cache_key(clean, domain or source, max_price, foreign) + ":v32"
+    key = _cache_key(clean, domain or source, max_price, foreign) + ":v33-material-url-price"
     cached = await _cache_get(key)
     if cached is not None:
         rows = cached
@@ -1216,12 +1258,15 @@ async def search_shopping(
             p = x.get("price")
             if p and max_price and p > max_price:
                 continue
+            if p and x.get("_verified_direct") and not x.get("_price_evidence"):
+                # قیمت‌های بدون منشأ داده‌ای صریح، قیمت تأییدشده محسوب نمی‌شوند.
+                x["_verified_direct"] = False
             if min_price and (not p or p < min_price):
                 continue
             if str(x.get("availability") or "") == "ناموجود":
                 continue
             u = str(x.get("url") or "").strip()
-            if not u or u in seen_urls:
+            if not u or not _valid_product_url(u, str(x.get("source") or "")) or u in seen_urls:
                 continue
             seen_urls.add(u)
             filtered.append(x)
@@ -1289,6 +1334,7 @@ async def search_shopping(
                         old["title"] = obj.title or old.get("title")
                         if obj.price:
                             old["price"] = _normalize_market_price(obj.price, obj.title or old.get("title", ""))
+                            old["_price_evidence"] = getattr(obj, "price_evidence", "") or ""
                         old["seller"] = obj.seller or old.get("seller", "")
                         old["availability"] = obj.availability or old.get("availability", "")
                         old["_verified_direct"] = bool(old.get("price"))
@@ -1311,7 +1357,16 @@ async def search_shopping(
                 continue
             if str(x.get("availability") or "") == "ناموجود":
                 continue
+            if p and not x.get("_price_evidence"):
+                # قیمت بدون منشأ قابل‌ردیابی از صفحه فروشنده/داده زنده نمایش داده نشود.
+                x["price"] = None
+                x["_verified_direct"] = False
             final.append(x)
+
+        # لینک‌های مستقیم فقط وقتی وارد خروجی می‌شوند که صفحه محصول در همین لحظه باز شود.
+        checked_urls = await _verify_live_product_urls(final, limit=max_results)
+        checked_url_set = {str(x.get("url") or "") for x in checked_urls}
+        final = [x for x in final if str(x.get("url") or "") in checked_url_set]
 
         final.sort(
             key=lambda x: (-float(x.get("_score", 0)), x.get("price") or 10**30)

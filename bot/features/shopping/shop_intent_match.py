@@ -18,7 +18,7 @@ from bot.features.shopping.shop_source_maps import (  # noqa: F401
 )
 from bot.features.shopping.shop_price_rules import *  # noqa: F401,F403
 
-__all__ = ['_clean_title', '_clean_query', '_product_must_tokens', '_title_has_product_token', '_fa_word_number', '_budget', '_foreign_requested', '_explicit_domain', '_exclusive_store', '_tokens', '_relevance', '_cache_key', '_shopping_intent', '_shopping_brand_match', '_wants_used', '_is_used_listing', '_shopping_product_match', '_shopping_model_key']
+__all__ = ['_clean_title', '_clean_query', '_product_must_tokens', '_title_has_product_token', '_fa_word_number', '_budget', '_foreign_requested', '_explicit_domain', '_exclusive_store', '_tokens', '_relevance', '_cache_key', '_shopping_intent', '_shopping_brand_match', '_wants_used', '_is_used_listing', '_shopping_product_match', '_shopping_model_key', '_requested_material', '_is_synthetic_leather', '_is_explicit_natural_leather', '_valid_product_url']
 
 def _clean_title(title: str) -> str:
     title = re.sub(r"\s+", " ", title or "").strip()
@@ -500,6 +500,49 @@ def _title_has_product_token(text: str, token: str) -> bool:
     return any(s.lower() in low for s in syns if s)
 
 
+
+def _requested_material(query: str) -> str:
+    q = str(query or "").lower().replace("ي", "ی").replace("ك", "ک")
+    if re.search(r"چرم\s*(?:طبیعی|اصل)|طبیعی\s*چرم|چرم\s*گاوی|تمام\s*چرم", q):
+        return "natural_leather"
+    if re.search(r"چرم\s*(?:مصنوعی|صنعتی)|مصنوعی\s*چرم|\b(?:pu|pvc)\b", q):
+        return "synthetic_leather"
+    return ""
+
+
+def _is_synthetic_leather(text: str) -> bool:
+    t = str(text or "").lower().replace("ي", "ی").replace("ك", "ک")
+    return bool(re.search(
+        r"چرم\s*(?:مصنوعی|صنعتی)|مصنوعی\s*چرم|\bpu\b|\bpvc\b|\bpolyurethane\b|\bپلی\s*اورتان\b|\bترمو\b",
+        t, re.I,
+    ))
+
+
+def _is_explicit_natural_leather(text: str) -> bool:
+    t = str(text or "").lower().replace("ي", "ی").replace("ك", "ک")
+    return bool(re.search(
+        r"چرم\s*(?:طبیعی|اصل)|طبیعی\s*چرم|چرم\s*گاوی|تمام\s*چرم|\bgenuine\s+leather\b|\breal\s+leather\b",
+        t, re.I,
+    ))
+
+
+def _valid_product_url(url: str, source: str = "") -> bool:
+    from urllib.parse import urlparse
+    try:
+        parsed = urlparse(str(url or "").strip())
+        host = (parsed.hostname or "").lower().removeprefix("www.")
+        if parsed.scheme != "https" or not host or parsed.username or parsed.password:
+            return False
+        path = parsed.path or "/"
+        src = str(source or "").replace("\u200c", "").strip().lower()
+        if "دیجی" in src or host.endswith("digikala.com"):
+            return host == "digikala.com" and bool(re.search(r"/product/dkp-\d+", path))
+        if "ترب" in src or host.endswith("torob.com"):
+            return host == "torob.com" and bool(re.search(r"^/p/[a-z0-9-]+/?$", path, re.I))
+        return bool(parsed.netloc and path not in ("", "/"))
+    except Exception:
+        return False
+
 def _shopping_product_match(row: dict, query: str, intent: dict) -> bool:
     title = str(row.get("title") or "")
     snippet = str(row.get("snippet") or "")
@@ -519,6 +562,16 @@ def _shopping_product_match(row: dict, query: str, intent: dict) -> bool:
                 return False
     if intent.get("brand") and not _shopping_brand_match(text, intent["brand"]):
         return False
+
+    # جنس‌های صریح، شرط قطعی هستند؛ نتیجه‌ای که جنس آن نامشخص است
+    # نباید به‌عنوان جنس درخواستی کاربر معرفی شود.
+    material = _requested_material(query)
+    if material == "natural_leather":
+        if _is_synthetic_leather(text) or not _is_explicit_natural_leather(text):
+            return False
+    elif material == "synthetic_leather":
+        if _is_explicit_natural_leather(text) or not _is_synthetic_leather(text):
+            return False
 
     # پوشاک/کالای خاص: اگر کاربر نوع مشخص گفته (کارگو، جین، …) عنوان باید همان را داشته باشد
     must = _product_must_tokens(query)

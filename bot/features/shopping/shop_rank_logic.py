@@ -251,7 +251,7 @@ def _rank(rows: list[dict], query: str, max_price: int) -> list[dict]:
     out: list[dict] = []
     for x in rows:
         url = str(x.get("url") or "").strip()
-        if not url or url in seen_urls:
+        if not url or url in seen_urls or not _valid_product_url(url, str(x.get("source") or "")):
             continue
         seen_urls.add(url)
         title = str(x.get("title") or "")
@@ -350,7 +350,13 @@ def _rank(rows: list[dict], query: str, max_price: int) -> list[dict]:
 
         out.sort(key=_sort_key)
     else:
-        out.sort(key=lambda x: (-float(x.get("_score", 0)), x.get("price") or 10**30))
+        # اولویت قطعی منبع: دیجی‌کالا، سپس ترب؛ امتیاز و قیمت درون هر منبع.
+        source_priority = {"دیجی‌کالا": 0, "ترب": 1}
+        out.sort(key=lambda x: (
+            source_priority.get(str(x.get("source") or ""), 50),
+            -float(x.get("_score", 0)),
+            x.get("price") or 10**30,
+        ))
     return out
 
 
