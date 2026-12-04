@@ -2159,7 +2159,6 @@ async def ask_ai(user_id: int, prompt: str) -> tuple[str, str]:
         provider_prompt = (
             original_prompt
             + "\n\n[SHOPPING_LIVE_RESULT]\n"
-            + "\n\nقانون قطعی خرید: فقط محصول، قیمت و لینک موجود در داده‌های زنده زیر مجاز است؛ هیچ موردی را حدس نزن، نساز یا از حافظه اضافه نکن. اگر جنس/قیمت/لینک تأیید نشده، آن را تأییدشده معرفی نکن.\n"
             + live_shopping[:12000]
             + "\n[/SHOPPING_LIVE_RESULT]\n"
             + "برای اطلاعات خرید فقط از داده زنده بالا استفاده کن و قیمت/موجودی جدید از خودت نساز."
@@ -2480,7 +2479,6 @@ async def ask_ai_stream(user_id: int, prompt: str, *, tool_query: Optional[str] 
         provider_prompt = (
             original
             + "\n\n[SHOPPING_LIVE_RESULT]\n"
-            + "\n\nقانون قطعی خرید: فقط محصول، قیمت و لینک موجود در داده‌های زنده زیر مجاز است؛ هیچ موردی را حدس نزن، نساز یا از حافظه اضافه نکن. اگر جنس/قیمت/لینک تأیید نشده، آن را تأییدشده معرفی نکن.\n"
             + live_shopping[:12000]
             + "\n[/SHOPPING_LIVE_RESULT]\n"
             + "برای اطلاعات خرید فقط از داده زنده بالا استفاده کن و قیمت/موجودی جدید از خودت نساز."
