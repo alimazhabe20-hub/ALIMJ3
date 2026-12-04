@@ -14,6 +14,31 @@ from bot.logger import logger
 _CACHE: dict[str, tuple[float, str]] = {}
 _TTL = 45.0  # ثانیه
 
+# آخرین شهر آب‌وهوا برای هر چت (follow-up مثل «چند روز دیگه»)
+_LAST_WEATHER_CITY: dict[int, str] = {}
+_LAST_WEATHER_TS: dict[int, float] = {}
+_LAST_WEATHER_TTL = 3600.0  # ۱ ساعت
+
+_KNOWN_CITIES = (
+    "تهران", "مشهد", "اصفهان", "شیراز", "تبریز", "قم", "کرج", "اهواز",
+    "کرمانشاه", "ارومیه", "رشت", "کرمان", "یزد", "همدان", "اردبیل",
+    "زاهدان", "بندرعباس", "ساری", "قزوین", "خرم‌آباد", "خرم آباد", "سنندج",
+    "بوشهر", "اراک", "زنجان", "گرگان", "سمنان", "بجنورد", "ایلام",
+    "یاسوج", "بیرجند", "ساوه", "کیش", "قشم", "چابهار",
+)
+
+_WEATHER_FOLLOW_RE = re.compile(
+    r"(?:"
+    r"چند\s*روز(?:\s*دیگه|\s*دیگر|\s*آینده)?"
+    r"|فردا|پس\s*فردا|پسفردا"
+    r"|هفته\s*(?:آینده|بعد|بعدی)"
+    r"|پیش\s*بینی\s*(?:چند\s*روزه|هفتگی|هفته)"
+    r"|هوای\s*(?:فردا|چند\s*روز|هفته)"
+    r"|وضعیت\s*هوا\s*(?:فردا|چند\s*روز)"
+    r")",
+    re.I,
+)
+
 
 def _cache_get(key: str) -> Optional[str]:
     item = _CACHE.get(key)
@@ -148,9 +173,17 @@ def detect_fast_intent(text: str) -> Optional[str]:
         if fa in low or fa in t:
             if re.search(r"قیمت|چند|چقدر|نرخ", t, re.I) or len(t) <= 24:
                 return f"crypto:{sym}"
-    # هوا
-    if re.search(r"هوا|آب\s*و\s*هوا|دما|باران", t, re.I):
+    # هوا / پیش‌بینی
+    if re.search(r"هوا|آب\s*و\s*هوا|دما|باران|پیش\s*بینی", t, re.I):
+        if _WEATHER_FOLLOW_RE.search(t):
+            return "weather_forecast"
         return "weather"
+    # follow-up زمانی خالص (چند روز دیگه / فردا) فقط اگر اخیراً هوا پرسیده شده
+    if _WEATHER_FOLLOW_RE.search(t) and not re.search(
+        r"(?:قیمت|دلار|طلا|خرید|گوشی|ساعت|جلسه|میونگ|قرار)", t, re.I
+    ):
+        # بدون chat_id در detect؛ در run_fast_path با context/chat_id کامل می‌شود
+        return "weather_forecast_maybe"
     # خرید: نام کالا همراه با «می‌خوام/می‌خواهم» یا سقف بودجه، درخواست فروشگاهی است.
     # این تشخیص مستقل از فعل «پیدا کن» است تا جمله محاوره‌ای «کاپشن مردانه میخوام» هم کار کند.
     shop_product = re.search(
@@ -190,12 +223,50 @@ def detect_fast_intent(text: str) -> Optional[str]:
     return None
 
 
-def _extract_city(text: str) -> str:
-    # الگوی ساده: هوای X / آب و هوای X
-    m = re.search(r"(?:هوای|آب[‌ ]?و[‌ ]?هوای|دمای)\s+([^\s?؟]+)", text)
+def _remember_weather_city(chat_id: int | None, city: str) -> None:
+    if chat_id is None or not city:
+        return
+    _LAST_WEATHER_CITY[int(chat_id)] = city
+    _LAST_WEATHER_TS[int(chat_id)] = time.time()
+
+
+def _last_weather_city(chat_id: int | None) -> str | None:
+    if chat_id is None:
+        return None
+    cid = int(chat_id)
+    ts = _LAST_WEATHER_TS.get(cid, 0)
+    if time.time() - ts > _LAST_WEATHER_TTL:
+        return None
+    return _LAST_WEATHER_CITY.get(cid)
+
+
+def _extract_city(text: str, *, fallback: str | None = None, chat_id: int | None = None) -> str:
+    t = (text or "").strip()
+    # کارت قبلی ربات: آب‌وهوا · قم
+    m = re.search(r"آب[‌\s]*و[‌\s]*هوا\s*[·•\-|:]+\s*([^\s\n<]+)", t)
     if m:
-        return m.group(1).strip()
-    # پیش‌فرض
+        c = m.group(1).strip().strip(chr(0xab)+chr(0xbb)+chr(34)+chr(39))
+        if c:
+            return c
+    # هوای قم / پیش‌بینی هوای قم / دمای قم
+    m = re.search(
+        r"(?:پیش\s*بینی\s*)?(?:هوای|آب[‌ ]?و[‌ ]?هوای|دمای)\s+([^\s?؟·•,،]+)",
+        t,
+    )
+    if m:
+        c = m.group(1).strip().strip(chr(0xab)+chr(0xbb)+chr(34)+chr(39))
+        if c and c not in {"فردا", "امروز", "پسفردا", "چند", "هفته"}:
+            return c
+    # نام شهر شناخته‌شده در متن
+    for city in _KNOWN_CITIES:
+        if city and city in t:
+            return city
+    # آخرین شهر همین چت
+    prev = _last_weather_city(chat_id)
+    if prev:
+        return prev
+    if fallback:
+        return fallback
     return "تهران"
 
 
@@ -250,9 +321,23 @@ def _format_weather(city: str, w) -> str:
     return "\n".join(lines)
 
 
-async def run_fast_path(text: str) -> Optional[str]:
-    """اجرای fast-path؛ در صورت موفقیت متن آماده برمی‌گرداند."""
+async def run_fast_path(text: str, chat_id: int | None = None, context_text: str = "") -> Optional[str]:
+    """اجرای fast-path؛ در صورت موفقیت متن آماده برمی‌گرداند.
+
+    chat_id: برای حفظ شهر آب‌وهوای قبلی در follow-up
+    context_text: متن پیام قبلی ربات (مثلاً کارت هوا) برای بازیابی شهر
+    """
     intent = detect_fast_intent(text)
+    # follow-up زمانی فقط وقتی زمینه هوا وجود دارد
+    if intent == "weather_forecast_maybe":
+        has_ctx = bool(
+            (context_text and re.search(r"آب[‌\s]*و[‌\s]*هوا|هوای|دمای", context_text))
+            or _last_weather_city(chat_id)
+        )
+        intent = "weather_forecast" if has_ctx else None
+    if not intent and context_text and _WEATHER_FOLLOW_RE.search(text or ""):
+        if re.search(r"آب[‌\s]*و[‌\s]*هوا|هوای|دمای", context_text):
+            intent = "weather_forecast"
     logger.info("fast_path intent=%s text=%r", intent, (text or "")[:60])
     if not intent:
         return None
@@ -408,10 +493,22 @@ async def run_fast_path(text: str) -> Optional[str]:
                 logger.warning("analyze_crypto fast_path: %s", exc)
             return None
 
-        if intent == "weather":
+        if intent in {"weather", "weather_forecast"}:
             import asyncio
-            city = _extract_city(text)
+            city = _extract_city(
+                (text or "") + "\n" + (context_text or ""),
+                chat_id=chat_id,
+            )
             try:
+                if intent == "weather_forecast" or _WEATHER_FOLLOW_RE.search(text or ""):
+                    msg = await asyncio.wait_for(
+                        asyncio.to_thread(_forecast_multi_day, city, 5),
+                        timeout=14.0,
+                    )
+                    if msg:
+                        _remember_weather_city(chat_id, city)
+                        _cache_set(f"weather_fc:{city}", msg)
+                        return msg
                 from bot.api.api_weather import get_weather
                 if asyncio.iscoroutinefunction(get_weather):
                     w = await asyncio.wait_for(get_weather(city), timeout=12.0)
@@ -419,9 +516,9 @@ async def run_fast_path(text: str) -> Optional[str]:
                     w = await asyncio.wait_for(asyncio.to_thread(get_weather, city), timeout=12.0)
                 msg = _format_weather(city, w)
                 if msg and "در دسترس نیست" not in msg:
+                    _remember_weather_city(chat_id, city)
                     _cache_set(f"weather:{city}", msg)
                     return msg
-                # اگر dict خالی/None بود
                 if not msg:
                     return f"⚠️ آب‌وهوای «{city}» الان در دسترس نیست. کمی بعد دوباره امتحان کن."
                 return msg
