@@ -125,6 +125,9 @@ async def try_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE, te
 
     bot_uname = get_bot_username(context)
     prompt = clean_group_prompt(text, bot_uname) or (text or "").strip()
+    bot_prev_text = ""
+    if reply_bot_target(message, context) and message.reply_to_message:
+        bot_prev_text = (message.reply_to_message.text or message.reply_to_message.caption or "").strip()
 
     # Intent هوشمند
     try:
@@ -520,6 +523,29 @@ async def try_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE, te
         if replied_text:
             prompt = f"این پیام را کوتاه و دقیق تحلیل کن:\n«{replied_text[:1500]}»"
 
+    # اگر follow-up هوا روی کارت آب‌وهواست، زودتر fast-path کن تا شهر گم نشود
+    try:
+        from bot.handlers.group_parts.fast_path import run_fast_path, detect_fast_intent, _WEATHER_FOLLOW_RE
+        _raw_user = (clean_group_prompt(text, bot_uname) or (text or "")).strip()
+        _fi = detect_fast_intent(_raw_user)
+        if bot_prev_text and (
+            _fi in {"weather", "weather_forecast", "weather_forecast_maybe"}
+            or (
+                _WEATHER_FOLLOW_RE.search(_raw_user)
+                and re.search(r"آب[‌\s]*و[‌\s]*هوا|هوای", bot_prev_text)
+            )
+        ):
+            fp_early = await run_fast_path(
+                _raw_user,
+                chat_id=getattr(chat, "id", None),
+                context_text=bot_prev_text,
+            )
+            if fp_early:
+                await message.reply_text(str(fp_early)[:4000], parse_mode="HTML")
+                return True
+    except Exception as _wx:
+        logger.debug("early weather followup skip: %s", _wx)
+
     # ادامهٔ پاسخ ربات: وقتی به پیام خود ربات ریپلای شده، متن همان پیام را به پرامپت بچسبان
     # تا «تحلیل کامل‌تر / بیشتر توضیح بده» موضوع قبلی را گم نکند و به موضوع بی‌ربط نپرد.
     if reply_bot_target(message, context) and message.reply_to_message:
@@ -697,7 +723,7 @@ async def try_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE, te
                 except Exception as _st_exc:
                     logger.debug("shop status message failed: %s", _st_exc)
                     status_msg = None
-            fp = await run_fast_path(prompt)
+            fp = await run_fast_path(prompt, chat_id=getattr(chat, 'id', None), context_text=bot_prev_text)
             logger.info("group_reply fast_path result=%s", "HIT" if fp else "MISS")
             if fp:
                 markup = None
