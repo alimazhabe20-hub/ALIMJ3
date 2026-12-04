@@ -17,11 +17,14 @@ CLEAR_MEMORY_RE = re.compile(
 TOGGLE_AI_RE = re.compile(r"^\s*(?:ربات\s*)?(خاموش|روشن|غیرفعال|فعال)\s*(?:شو|کن|باش)?\s*[.!؟?]*\s*$", re.I)
 
 # درخواست‌های مبهم که بدون موضوع معنا ندارند
-VAGUE_RE = re.compile(r"^\s*(?:تحلیل\s*کن|تحلیلش\s*کن|توضیح\s*بده|بررسی\s*کن|نظرت\s*چیه)\s*[.!؟?]*\s*$", re.I)
+VAGUE_RE = re.compile(r"^\s*(?:تحلیل(?:\s*کن|ش\s*کن|\s*کامل(?:[\u200c\s]*تر)?)?|توضیح(?:\s*بده)?|بررسی\s*کن|نظرت\s*چیه|کامل[\u200c\s]*تر|بیشتر)\s*[.!؟?]*\s*$", re.I)
 
 
 def _clean(text: str) -> str:
     t = (text or "").strip()
+    # نرمال‌سازی نیم‌فاصله برای تطبیق «کامل‌تر» و مشابه
+    t = t.replace("‌", " ").replace("‌", " ")
+    t = re.sub(r"\s+", " ", t).strip()
     t = re.sub(r"^(?:ربات|هوشمند|!)\s*", "", t, flags=re.I).strip()
     t = re.sub(r"^/(?:ask|ai)(?:@\w+)?\s*", "", t, flags=re.I).strip()
     return t or (text or "").strip()
@@ -148,15 +151,26 @@ def detect_intent(text: str, *, has_reply_media: bool = False, is_reply_to_bot: 
         return "vision", cleaned
 
     # follow-up کوتاه وقتی به پیام ربات ریپلای شده
-    if is_reply_to_bot and len(cleaned) <= 80:
+    if is_reply_to_bot and len(cleaned) <= 120:
         if re.search(
-            r"(?:بیشتر|ادامه|چرا|چطور|یعنی چی|مثلا|توضیح|جزئیات|خب|بعدش|دیگه چی|همان|همون)",
+            r"(?:بیشتر|ادامه|کامل\s*تر|کاملتر|جزئیات|توضیح|"
+            r"تحلیل\s*کامل|تحلیل\s*بیشتر|بیشتر\s*توضیح|"
+            r"چرا|چطور|یعنی\s*چی|مثلا|خب|بعدش|دیگه\s*چی|"
+            r"همان|همون|دقیق\s*تر|عمیق\s*تر|مفصل\s*تر|"
+            r"بیشتر\s*بگو|ادامه\s*بده|بیشتر\s*درباره)",
             t,
             re.I,
         ):
             return "followup", cleaned
         # سؤال کوتاه هم followup است
         if cleaned.endswith("؟") or cleaned.endswith("?"):
+            return "followup", cleaned
+        # دستور کوتاه ادامهٔ تحلیل/پاسخ قبلی
+        if re.fullmatch(
+            r"\s*(?:تحلیل(?:\s*کامل(?:\s*تر)?)?|کامل(?:\s*تر)?|بیشتر|ادامه|توضیح)\s*[.!؟?]*\s*",
+            cleaned,
+            re.I,
+        ):
             return "followup", cleaned
 
     return "ai", cleaned
