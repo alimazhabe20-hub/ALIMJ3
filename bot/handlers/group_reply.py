@@ -332,7 +332,26 @@ async def try_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE, te
                             prompt or "این ویدیو را کوتاه و دقیق تحلیل کن.",
                             mime=vmime,
                         )
-                        await message.reply_text(f"🤖 {str(result)[:4000]}")
+                        answer = str(result or "").strip()
+                        sent_msg = await message.reply_text(f"🤖 {answer[:4000]}")
+                        try:
+                            from bot.handlers.group_parts.group_memory import add_turn
+                            speaker = (user.full_name or user.first_name or "کاربر") if user else "کاربر"
+                            add_turn(
+                                chat.id, "user", prompt or "تحلیل ویدیو",
+                                user_id=getattr(user, "id", None),
+                                speaker=speaker,
+                                message_id=getattr(message, "message_id", None),
+                                reply_to_message_id=getattr(reply, "message_id", None) if reply else None,
+                            )
+                            add_turn(
+                                chat.id, "bot", answer[:500],
+                                speaker="روز زیبا",
+                                message_id=getattr(sent_msg, "message_id", None),
+                                reply_to_message_id=getattr(message, "message_id", None),
+                            )
+                        except Exception as _mem_exc:
+                            logger.debug("vision memory store skip: %s", _mem_exc)
                     except Exception as exc:
                         logger.warning("group video analyze failed: %s", exc)
                         await message.reply_text("⚠️ تحلیل ویدیو ممکن نشد.")
@@ -382,7 +401,26 @@ async def try_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE, te
                         logger.warning("visual_search failed: %s", exc2)
                         result = None
                 if result:
-                    await message.reply_text(f"🤖 {str(result)[:4000]}")
+                    answer = str(result).strip()
+                    sent_msg = await message.reply_text(f"🤖 {answer[:4000]}")
+                    try:
+                        from bot.handlers.group_parts.group_memory import add_turn
+                        speaker = (user.full_name or user.first_name or "کاربر") if user else "کاربر"
+                        add_turn(
+                            chat.id, "user", prompt or "تحلیل تصویر",
+                            user_id=getattr(user, "id", None),
+                            speaker=speaker,
+                            message_id=getattr(message, "message_id", None),
+                            reply_to_message_id=getattr(reply, "message_id", None) if reply else None,
+                        )
+                        add_turn(
+                            chat.id, "bot", answer[:500],
+                            speaker="روز زیبا",
+                            message_id=getattr(sent_msg, "message_id", None),
+                            reply_to_message_id=getattr(message, "message_id", None),
+                        )
+                    except Exception as _mem_exc:
+                        logger.debug("image memory store skip: %s", _mem_exc)
                 else:
                     await message.reply_text("⚠️ تحلیل تصویر انجام نشد. مدل بینایی در دسترس نبود.")
             finally:
@@ -444,6 +482,47 @@ async def try_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE, te
         replied_text = (message.reply_to_message.text or message.reply_to_message.caption or "").strip()
         if replied_text:
             prompt = f"این پیام را کوتاه و دقیق تحلیل کن:\n«{replied_text[:1500]}»"
+
+    # ادامهٔ پاسخ ربات: وقتی به پیام خود ربات ریپلای شده، متن همان پیام را به پرامپت بچسبان
+    # تا «تحلیل کامل‌تر / بیشتر توضیح بده» موضوع قبلی را گم نکند و به موضوع بی‌ربط نپرد.
+    if reply_bot_target(message, context) and message.reply_to_message:
+        bot_prev = (message.reply_to_message.text or message.reply_to_message.caption or "").strip()
+        # هدرهای UI را حذف کن تا نویز وارد پرامپت نشود
+        if bot_prev:
+            import re as _re
+            bot_prev = _re.sub(
+                r"^(?:🤖\s*)?(?:پاسخ به\s*[^:\n]+\s*:\s*|روز\s*زیبا\s*[·•]\s*[^\n]*\n[-─=]+\s*)",
+                "",
+                bot_prev,
+                count=1,
+            ).strip()
+            bot_prev = _re.sub(r"\n?💬\s*ریپلای یا منشن\s*=\s*ادامه\s*$", "", bot_prev).strip()
+        else:
+            import re as _re
+        if bot_prev and len((prompt or "").strip()) <= 160:
+            is_follow = (intent == "followup") or bool(
+                _re.search(
+                    r"(?:بیشتر|ادامه|کامل\s*تر|کاملتر|جزئیات|توضیح|تحلیل\s*کامل|"
+                    r"دقیق\s*تر|عمیق\s*تر|مفصل\s*تر|بیشتر\s*بگو)",
+                    prompt or "",
+                    _re.I,
+                )
+            ) or bool(VAGUE_RE.match(prompt or ""))
+            if is_follow or len((prompt or "").strip()) <= 40:
+                user_req = (prompt or "ادامه بده / کامل‌تر توضیح بده").strip()
+                prompt = (
+                    "کاربر می‌خواهد ادامه/تحلیل کامل‌تر دربارهٔ همین پاسخ قبلی ربات.\n"
+                    "موضوع را عوض نکن و دربارهٔ چیز دیگری صحبت نکن.\n"
+                    "پاسخ قبلی ربات:\n«"
+                    + bot_prev[:1800]
+                    + "»\n\nدرخواست کاربر: "
+                    + user_req
+                )
+                logger.info(
+                    "group_reply followup-to-bot injected prev_len=%s q=%r",
+                    len(bot_prev),
+                    (intent_q or user_req)[:60],
+                )
 
     # 0) متن/زیرنویس آهنگ (متنی یا ارجاع به ویس/آهنگ قبلی)
     try:
