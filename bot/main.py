@@ -22,7 +22,6 @@ from bot.features.fonts.font_ux import font_callback
 from bot.handlers.messages import text_handler, media_ai_handler, voice_ai_handler, lens_command
 from bot.scheduler import setup_scheduler
 from bot.handlers.platform_handlers import features_command, watchlist_command, alerts_command, memory_v65_command, platform_health_command
-from bot.handlers.admin_capability_test import testall_command
 from bot.handlers.v70_handlers import v70_command, v70_selftest_command, v70_memory_command
 from bot.handlers.v71_handlers import downloader_entry_v71, handle_downloader_url_v71, download_callback, v71_command, v71_selftest_command, workspace_command, branch_command, schedule_ai_command, personalize_command
 from bot.handlers.v72_handlers import v72_test_command
@@ -476,9 +475,6 @@ def main():
     app.add_handler(CommandHandler("alerts", alerts_command))
     app.add_handler(CommandHandler("memory2", memory_v65_command))
     app.add_handler(CommandHandler("v65health", platform_health_command))
-    app.add_handler(CommandHandler("testall", testall_command))
-    app.add_handler(CommandHandler("diag", testall_command))
-    app.add_handler(CommandHandler("capability_test", testall_command))
     app.add_handler(CommandHandler("v70", v70_command))
     app.add_handler(CommandHandler("download", downloader_entry_v71))
     app.add_handler(CommandHandler("v71", v71_command))
