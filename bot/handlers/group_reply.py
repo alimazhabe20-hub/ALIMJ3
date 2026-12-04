@@ -60,6 +60,50 @@ def _enrich_media_prompt(prompt: str, *, kind: str = "video") -> str:
     return p
 
 
+
+_SHOP_FROM_MEDIA_RE = re.compile(
+    r"(?:"
+    r"مثل\s*این|شبیه\s*این|همین\s*(?:مدل|عروسک|کالا|محصول)|"
+    r"پیدا\s*کن|برام\s*پیدا|لینک(?:ش|شو)?\s*(?:بده|بفرست)|"
+    r"از\s*کجا\s*بخر|خرید(?:ش|شو)?|"
+    r"find\s*similar|buy\s*this|where\s*to\s*buy"
+    r")",
+    re.I,
+)
+
+
+def _wants_shop_from_media(text: str) -> bool:
+    t = (text or "").strip()
+    if not t:
+        return False
+    return bool(_SHOP_FROM_MEDIA_RE.search(t))
+
+
+async def _shop_query_from_image(user_id: int, data: bytes, mime: str, user_prompt: str) -> str:
+    """از تصویر یک کوئری خرید کوتاه بساز."""
+    prompt = (
+        "این تصویر یک کالا/محصول برای خرید است. "
+        "فقط در یک خط کوتاه فارسی بگو چه چیزی است تا بشود در فروشگاه جستجو کرد. "
+        "فقط نام محصول + ویژگی کلیدی (مثل: عروسک پینوکیو فیگور مفصلی). "
+        "توضیح اضافه، جمله کامل و لینک ننویس."
+    )
+    if (user_prompt or "").strip():
+        prompt += f"\nدرخواست کاربر: {user_prompt.strip()[:200]}"
+    try:
+        from bot.services.ai_service import ask_ai_media
+        result = await ask_ai_media(user_id, prompt, images=[(data, mime)])
+        if isinstance(result, tuple):
+            result = result[0]
+        q = str(result or "").strip().split("\n")[0].strip(" .،-")
+        # پاکسازی پیشوندهای اضافه
+        q = re.sub(r"^(?:این\s*(?:یک|یه)?\s*)?", "", q)
+        if len(q) >= 3:
+            return q[:120]
+    except Exception as exc:
+        logger.warning("shop query from image failed: %s", exc)
+    return (user_prompt or "محصول مشابه تصویر").strip()[:120]
+
+
 async def try_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE, text: str) -> bool:
     """
     Returns True if this update was handled as a group reply attempt.
@@ -420,6 +464,49 @@ async def try_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE, te
 
         if img is not None:
             data, mime = img
+            # خرید از روی تصویر: «مثل این پیدا کن / لینکش بفرست»
+            if _wants_shop_from_media(prompt or text or ""):
+                notice = await message.reply_text("🛒 در حال پیدا کردن محصول مشابه و لینک خرید...")
+                try:
+                    shop_q = await _shop_query_from_image(user.id, data, mime, prompt or text or "")
+                    logger.info("group_reply shop-from-image q=%r", shop_q[:80])
+                    from bot.handlers.group_parts.fast_path import run_fast_path
+                    # کوئری را به شکل خرید دربیار تا fast-path shop فعال شود
+                    shop_text = f"برام {shop_q} پیدا کن لینک خرید"
+                    fp = await run_fast_path(
+                        shop_text,
+                        chat_id=getattr(chat, "id", None),
+                        context_text="",
+                    )
+                    if not fp:
+                        # fallback مستقیم
+                        try:
+                            from bot.features.market.shopping import search_shopping
+                            fp = await search_shopping(query=shop_q, source="all", max_results=8)
+                        except Exception as _sx:
+                            logger.warning("shop-from-image search failed: %s", _sx)
+                            fp = None
+                    if fp:
+                        await message.reply_text(str(fp)[:4000], parse_mode="HTML", disable_web_page_preview=False)
+                        try:
+                            from bot.handlers.group_parts.group_memory import add_turn
+                            add_turn(chat.id, "user", prompt or "پیدا کردن از روی عکس", user_id=getattr(user, "id", None), speaker=(user.full_name or "کاربر") if user else "کاربر", message_id=getattr(message, "message_id", None))
+                            add_turn(chat.id, "bot", str(fp)[:500], speaker="روز زیبا", message_id=None)
+                        except Exception:
+                            pass
+                    else:
+                        await message.reply_text(
+                            f"🔍 محصول شناسایی‌شده: <b>{shop_q}</b>\n"
+                            "الان نتونستم لینک خرید معتبر پیدا کنم. همین عبارت را در ترب/دیجی‌کالا جستجو کن یا دوباره بپرس.",
+                            parse_mode="HTML",
+                        )
+                finally:
+                    try:
+                        await notice.delete()
+                    except Exception:
+                        pass
+                return True
+
             notice = await message.reply_text("🔎 در حال تحلیل تصویر...")
             try:
                 result = None
@@ -522,6 +609,62 @@ async def try_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE, te
         replied_text = (message.reply_to_message.text or message.reply_to_message.caption or "").strip()
         if replied_text:
             prompt = f"این پیام را کوتاه و دقیق تحلیل کن:\n«{replied_text[:1500]}»"
+
+    # follow-up خرید/لینک بعد از شناسایی محصول (مثل عروسک/کالا)
+    try:
+        _raw_u = (clean_group_prompt(text, bot_uname) or (text or "")).strip()
+        if bot_prev_text and re.search(
+            r"(?:لینک(?:ش|شو)?\s*(?:بده|بفرست)|تو\s*اینترنت\s*بگرد|بگرد.*لینک|پیدا\s*کن.*لینک|خرید(?:ش|شو)?)",
+            _raw_u,
+            re.I,
+        ):
+            # از پیام قبلی ربات یک کوئری کالا استخراج کن
+            prev = bot_prev_text
+            shop_q = ""
+            m = re.search(
+                r"(?:شخصیتی|محصول|کالا|عروسک|فیگور|مدل)[^\n]{0,40}?(?:یعنی\s*)?[«\"]([^»\"]+)[»\"]",
+                prev,
+            )
+            if m:
+                shop_q = m.group(1).strip()
+            if not shop_q:
+                # پینوکیو / نام‌های رایج داخل متن
+                m = re.search(r"[«\"]([آ-یA-Za-z][^»\"]{2,40})[»\"]\s*\(([A-Za-z][^)]+)\)", prev)
+                if m:
+                    shop_q = f"{m.group(1)} {m.group(2)}"
+            if not shop_q and re.search(r"پینوکیو|Pinocchio", prev, re.I):
+                shop_q = "عروسک پینوکیو فیگور"
+            if not shop_q:
+                # خط اول معنادار
+                for line in prev.splitlines():
+                    line = re.sub(r"^🤖\s*", "", line).strip()
+                    if len(line) >= 8 and not line.startswith("─") and "سلام" not in line:
+                        shop_q = re.sub(r"\s+", " ", line)[:80]
+                        break
+            if shop_q:
+                notice = await message.reply_text("🛒 در حال جستجوی لینک خرید...")
+                try:
+                    from bot.handlers.group_parts.fast_path import run_fast_path
+                    fp = await run_fast_path(
+                        f"برام {shop_q} پیدا کن لینک خرید",
+                        chat_id=getattr(chat, "id", None),
+                    )
+                    if not fp:
+                        try:
+                            from bot.features.market.shopping import search_shopping
+                            fp = await search_shopping(query=shop_q, source="all", max_results=8)
+                        except Exception:
+                            fp = None
+                    if fp:
+                        await message.reply_text(str(fp)[:4000], parse_mode="HTML", disable_web_page_preview=False)
+                        return True
+                finally:
+                    try:
+                        await notice.delete()
+                    except Exception:
+                        pass
+    except Exception as _sf:
+        logger.debug("shop followup skip: %s", _sf)
 
     # اگر follow-up هوا روی کارت آب‌وهواست، زودتر fast-path کن تا شهر گم نشود
     try:
