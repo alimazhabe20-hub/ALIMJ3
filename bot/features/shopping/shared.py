@@ -777,12 +777,33 @@ def _relevance(title: str, query: str) -> float:
         "اپل": "apple", "apple": "apple",
         "آیفون": "iphone", "iphone": "iphone",
         "آنر": "honor", "honor": "honor",
+        "دبل": "double", "برست": "breasted",
     }
     nq = {aliases.get(x, x) for x in qt}
     nt = {aliases.get(x, x) for x in tt}
     overlap = len(nq & nt) / max(1, len(nq))
     phrase = 25.0 if _clean_query(query).lower() in title.lower() else 0.0
-    return overlap * 100 + phrase
+    score = overlap * 100 + phrase
+    tl = str(title or "").lower().replace("ي", "ی").replace("ك", "ک")
+    ql = str(query or "").lower().replace("ي", "ی").replace("ك", "ک")
+    wants_suit = bool(re.search(r"کت\s*و?\s*شلوار|کت\s*شلوار|suit", ql))
+    wants_db = bool(re.search(r"دبل\s*برست|دبل‌برست|double\s*breast|شش\s*دکمه|۶\s*دکمه|6\s*دکمه", ql))
+    has_suit = bool(re.search(r"کت\s*و\s*شلوار|کت\s*شلوار|ست\s*کت|suit", tl))
+    has_db = bool(re.search(r"دبل\s*برست|دبل‌برست|double\s*breast|شش\s*دکمه|۶\s*دکمه|6\s*دکمه", tl))
+    only_jacket = bool(re.search(r"کت\s*تک|تک\s*کت", tl)) and not has_suit
+    if wants_suit and has_suit:
+        score += 40.0
+    if wants_suit and only_jacket:
+        score -= 30.0  # پایین‌تر از ست کامل، ولی حذف نمی‌شود
+    if wants_db and has_db:
+        score += 45.0
+    if wants_db and not has_db:
+        score -= 15.0
+    if wants_suit and re.search(r"مردانه|آقایان", tl):
+        score += 12.0
+    if wants_suit and re.search(r"زنانه|بانوان", tl) and not re.search(r"زنانه|بانوان", ql):
+        score -= 50.0
+    return score
 
 
 def _cache_key(query: str, source: str, max_price: int, foreign: bool) -> str:
@@ -957,39 +978,29 @@ def _shopping_product_match(row: dict, query: str, intent: dict) -> bool:
     if intent.get("brand") and not _shopping_brand_match(text, intent["brand"]):
         return False
 
-    # پوشاک: کت‌وشلوار / دبل‌برست — جلوی نتایج نامرتبط (فقط شلوار زنانه و ...)
+    # پوشاک: فقط موارد کاملاً نامرتبط را حذف کن؛ کت تک را حذف نکن
+    # (رتبه‌بندی در _relevance کت‌وشلوار کامل را بالاتر می‌آورد تا دیجی‌کالا خالی نشود)
     ql = str(query or "").lower().replace("ي", "ی").replace("ك", "ک")
     tl = str(title or "").lower().replace("ي", "ی").replace("ك", "ک")
     wants_suit = bool(re.search(r"کت\s*و?\s*شلوار|کت\s*شلوار|\bsuit\b", ql))
-    wants_db = bool(re.search(r"دبل\s*برست|دبل‌برست|double\s*breast", ql))
     if wants_suit:
         has_suit = bool(
             re.search(
-                r"کت\s*و\s*شلوار|کت\s*شلوار|ست\s*کت(?:\s*و)?\s*شلوار|کت\s*و\s*شلوار|"
-                r"کت\s*شلوار|suit\s*set|\bsuit\b",
+                r"کت\s*و\s*شلوار|کت\s*شلوار|ست\s*کت(?:\s*و)?\s*شلوار|"
+                r"suit\s*set|\bsuit\b",
                 tl,
             )
         )
-        # فقط «شلوار ...» بدون کت → رد
-        only_pants = bool(re.search(r"شلوار", tl)) and not has_suit and not re.search(r"(?:^|\s)کت(?:\s|$)", tl)
+        # فقط شلوار تکی (بدون کت) → رد
+        only_pants = bool(re.search(r"شلوار", tl)) and not has_suit and not re.search(
+            r"(?:^|\s)کت(?:\s|$)|کت\s*تک|کت\s*رسمی", tl
+        )
         if only_pants:
             return False
-        # «کت تک» / فقط کت بدون شلوار وقتی ست خواسته شده
-        only_jacket = bool(
-            re.search(r"کت\s*تک|تک\s*کت|کت\s*رسمی|کت\s*مردانه", tl)
-        ) and not has_suit and not re.search(r"شلوار", tl)
-        if only_jacket:
-            return False
-        # اگر کاربر زنانه نگفته، اقلام زنانه را برای کت‌وشلوار رد کن
+        # زنانه وقتی کاربر مردانه/خنثی خواسته → رد
         if re.search(r"زنانه|بانوان|دخترانه", tl) and not re.search(r"زنانه|بانوان|دخترانه", ql):
             return False
-        # باید ست کت‌وشلوار باشد؛ کت تک / فقط جلیقه کافی نیست
-        if not has_suit:
-            return False
-    if wants_db:
-        # سخت‌گیر نباش اگر عنوان ست کت‌وشلوار مردانه است؛ فقط اقلام کاملاً بی‌ربط حذف شده‌اند
-        # اما اگر عنوان فقط شلوار باشد بالاتر رد شده
-        pass
+        # کت تک را نگه می‌داریم تا منبع (مثل دیجی‌کالا) خالی نشود
     return True
 
 
@@ -1626,12 +1637,8 @@ def _rank(rows: list[dict], query: str, max_price: int) -> list[dict]:
             continue
         rel = _relevance(title, query)
         # آستانه: موبایل سخت‌گیرتر؛ پوشاک ست/کت‌وشلوار هم آستانه بالاتر
-        _ql = str(query or "")
-        _apparel_strict = bool(re.search(r"کت\s*و?\s*شلوار|دبل\s*برست|کت\s*شلوار", _ql, re.I))
         if intent.get("phone"):
             _rel_min = 15
-        elif _apparel_strict:
-            _rel_min = 20
         else:
             _rel_min = 8
         if (
