@@ -580,6 +580,15 @@ def _clean_query(text: str) -> str:
     )
     q = re.sub(r"(?:زیر|تا|حداکثر|بودجه)\s*(?:هزار|میلیون|میلیارد|تومان|تومن)\b", " ", q, flags=re.I)
     q = re.sub(r"\b\d+[.,٬]?\d*\s*(?:هزار|میلیون|میلیارد)\s*(?:تومان|تومن)?\b", " ", q, flags=re.I)
+    # «تا رنج قیمت ۵ میلیون» / «رنج قیمت»
+    q = re.sub(
+        r"(?:تا\s*)?رنج\s*(?:قیمت(?:ی)?)?\s*(?:[\d۰-۹]+(?:[.,٬][\d۰-۹]+)?\s*)?(?:هزار|میلیون|میلیارد|تومان|تومن)?",
+        " ",
+        q,
+        flags=re.I,
+    )
+    q = re.sub(r"(?:در\s*)?رنج\s*(?:قیمتی|قیمت)?", " ", q, flags=re.I)
+    q = re.sub(r"\b(?:تا|زیر|حداکثر)\b", " ", q, flags=re.I)
     q = re.sub(r"https?://\S+", " ", q)
     q = re.sub(r"\s+", " ", q).strip(" ؟?!،,")
     return q or str(text or "").strip()
@@ -965,11 +974,17 @@ def _shopping_product_match(row: dict, query: str, intent: dict) -> bool:
         only_pants = bool(re.search(r"شلوار", tl)) and not has_suit and not re.search(r"(?:^|\s)کت(?:\s|$)", tl)
         if only_pants:
             return False
+        # «کت تک» / فقط کت بدون شلوار وقتی ست خواسته شده
+        only_jacket = bool(
+            re.search(r"کت\s*تک|تک\s*کت|کت\s*رسمی|کت\s*مردانه", tl)
+        ) and not has_suit and not re.search(r"شلوار", tl)
+        if only_jacket:
+            return False
         # اگر کاربر زنانه نگفته، اقلام زنانه را برای کت‌وشلوار رد کن
         if re.search(r"زنانه|بانوان|دخترانه", tl) and not re.search(r"زنانه|بانوان|دخترانه", ql):
             return False
-        # اگر هیچ نشانه‌ای از کت/ست نیست و فقط لباس دیگر است
-        if not has_suit and not re.search(r"کت|جلیقه|دیپلمات|formal|suit", tl):
+        # باید ست کت‌وشلوار باشد؛ کت تک / فقط جلیقه کافی نیست
+        if not has_suit:
             return False
     if wants_db:
         # سخت‌گیر نباش اگر عنوان ست کت‌وشلوار مردانه است؛ فقط اقلام کاملاً بی‌ربط حذف شده‌اند
