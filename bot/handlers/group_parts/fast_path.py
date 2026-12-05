@@ -325,6 +325,97 @@ def _format_weather(city: str, w) -> str:
     return "\n".join(lines)
 
 
+
+def _forecast_multi_day(city: str, days: int = 5) -> str | None:
+    """پیش‌بینی چندروزه با Open-Meteo."""
+    days = max(2, min(int(days or 5), 7))
+    city_name = (city or "تهران").strip()
+    # مختصات شهرهای رایج
+    coords = {
+        "تهران": (35.6892, 51.3890), "مشهد": (36.2970, 59.6062), "اصفهان": (32.6546, 51.6680),
+        "شیراز": (29.5918, 52.5837), "تبریز": (38.0962, 46.2738), "قم": (34.6416, 50.8746),
+        "کرج": (35.8400, 50.9391), "اهواز": (31.3183, 48.6706), "کرمانشاه": (34.3142, 47.0650),
+        "ارومیه": (37.5527, 45.0761), "رشت": (37.2808, 49.5832), "کرمان": (30.2832, 57.0788),
+        "یزد": (31.8974, 54.3569), "همدان": (34.7983, 48.5146), "اردبیل": (38.2498, 48.2933),
+        "زاهدان": (29.4963, 60.8629), "بندرعباس": (27.1832, 56.2666), "ساری": (36.5633, 53.0601),
+        "قزوین": (36.2688, 50.0041), "خرم‌آباد": (33.4878, 48.3558), "خرم آباد": (33.4878, 48.3558),
+        "سنندج": (35.3219, 46.9862), "بوشهر": (28.9234, 50.8203), "اراک": (34.0917, 49.6892),
+        "زنجان": (36.6736, 48.4787), "گرگان": (36.8427, 54.4439), "سمنان": (35.5769, 53.3953),
+        "بجنورد": (37.4750, 57.3333), "ایلام": (33.6374, 46.4226), "یاسوج": (30.6682, 51.5880),
+        "بیرجند": (32.8663, 59.2211), "ساوه": (35.0213, 50.3566), "کیش": (26.5570, 53.9800),
+        "قشم": (26.9581, 56.2719), "چابهار": (25.2919, 60.6430),
+    }
+    lat, lon = coords.get(city_name, (35.6892, 51.3890))
+    # اگر در لیست نبود، از ماژول weather استفاده کن
+    if city_name not in coords:
+        try:
+            from bot.features.weather.features_weather_weather import _coords, _norm_city
+            lat, lon = _coords(_norm_city(city_name))
+        except Exception:
+            pass
+
+    codes_fa = {
+        0: "آفتابی ☀️", 1: "عمدتاً صاف 🌤", 2: "نیمه‌ابری ⛅", 3: "ابری ☁️",
+        45: "مه 🌫", 48: "مه یخی 🌫", 51: "باران ریز 🌦", 53: "باران متوسط 🌧",
+        55: "باران شدید 🌧", 61: "باران 🌧", 63: "باران متوسط 🌧", 65: "باران شدید ⛈",
+        71: "برف ❄️", 73: "برف متوسط ❄️", 75: "برف سنگین ❄️", 80: "رگبار 🌦",
+        81: "رگبار متوسط 🌧", 82: "رگبار شدید ⛈", 95: "رعدوبرق ⛈", 96: "تگرگ 🌨",
+    }
+    weekdays = ["دوشنبه", "سه‌شنبه", "چهارشنبه", "پنجشنبه", "جمعه", "شنبه", "یکشنبه"]
+
+    try:
+        import requests
+        from datetime import datetime
+
+        r = requests.get(
+            "https://api.open-meteo.com/v1/forecast",
+            params={
+                "latitude": lat,
+                "longitude": lon,
+                "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum",
+                "timezone": "Asia/Tehran",
+                "forecast_days": days,
+            },
+            headers={"User-Agent": "ALIMJBot/2.0"},
+            timeout=12,
+        )
+        if r.status_code != 200:
+            logger.warning("open-meteo status=%s city=%s", r.status_code, city_name)
+            return None
+        data = r.json() or {}
+        daily = data.get("daily") or {}
+        dates = daily.get("time") or []
+        wcodes = daily.get("weather_code") or []
+        highs = daily.get("temperature_2m_max") or []
+        lows = daily.get("temperature_2m_min") or []
+        rains = daily.get("precipitation_sum") or []
+        if not dates:
+            return None
+
+        lines = [f"🌤️ <b>پیش‌بینی {days} روزه · {city_name}</b>", "━━━━━━━━━━━━━━"]
+        for i, d in enumerate(dates[:days]):
+            try:
+                dt = datetime.strptime(d, "%Y-%m-%d")
+                day_name = weekdays[dt.weekday()]
+            except Exception:
+                day_name = d
+            try:
+                code = int(wcodes[i]) if i < len(wcodes) and wcodes[i] is not None else -1
+            except Exception:
+                code = -1
+            cond = codes_fa.get(code, "نامشخص")
+            hi = highs[i] if i < len(highs) else "—"
+            lo = lows[i] if i < len(lows) else "—"
+            rain = rains[i] if i < len(rains) else None
+            extra = f" · بارش {rain}mm" if rain not in (None, 0, 0.0) else ""
+            lines.append(f"📅 <b>{day_name}</b> ({d}): {cond} — {hi}°/{lo}°C{extra}")
+        lines.append("<i>منبع: open-meteo</i>")
+        return "\n".join(lines)
+    except Exception as exc:
+        logger.warning("multi-day forecast failed city=%s: %s", city_name, exc)
+        return None
+
+
 async def run_fast_path(text: str, chat_id: int | None = None, context_text: str = "") -> Optional[str]:
     """اجرای fast-path؛ در صورت موفقیت متن آماده برمی‌گرداند.
 
@@ -506,27 +597,39 @@ async def run_fast_path(text: str, chat_id: int | None = None, context_text: str
             try:
                 if intent == "weather_forecast" or _WEATHER_FOLLOW_RE.search(text or ""):
                     _days = 7 if re.search(r"هفته|week", text or "", re.I) else 5
-                    msg = await asyncio.wait_for(
-                        asyncio.to_thread(_forecast_multi_day, city, _days),
-                        timeout=14.0,
-                    )
+                    try:
+                        msg = await asyncio.wait_for(
+                            asyncio.to_thread(_forecast_multi_day, city, _days),
+                            timeout=14.0,
+                        )
+                    except Exception as fc_exc:
+                        logger.warning("forecast path error city=%s: %s", city, fc_exc)
+                        msg = None
                     if msg:
                         _remember_weather_city(chat_id, city)
                         _cache_set(f"weather_fc:{city}", msg)
                         return msg
-                from bot.api.api_weather import get_weather
-                if asyncio.iscoroutinefunction(get_weather):
-                    w = await asyncio.wait_for(get_weather(city), timeout=12.0)
-                else:
-                    w = await asyncio.wait_for(asyncio.to_thread(get_weather, city), timeout=12.0)
-                msg = _format_weather(city, w)
-                if msg and "در دسترس نیست" not in msg:
-                    _remember_weather_city(chat_id, city)
-                    _cache_set(f"weather:{city}", msg)
+                    # اگر چندروزه fail شد، حداقل هوای فعلی را بده
+                try:
+                    from bot.api.api_weather import get_weather
+                    if asyncio.iscoroutinefunction(get_weather):
+                        w = await asyncio.wait_for(get_weather(city), timeout=12.0)
+                    else:
+                        w = await asyncio.wait_for(asyncio.to_thread(get_weather, city), timeout=12.0)
+                    msg = _format_weather(city, w)
+                    if msg and "در دسترس نیست" not in msg:
+                        _remember_weather_city(chat_id, city)
+                        _cache_set(f"weather:{city}", msg)
+                        # اگر درخواست پیش‌بینی بود، یک خط توضیح اضافه کن
+                        if intent == "weather_forecast":
+                            msg = msg + "\n\nℹ️ پیش‌بینی چندروزه الان در دسترس نبود؛ وضعیت فعلی نمایش داده شد."
+                        return msg
+                    if not msg:
+                        return f"⚠️ آب‌وهوای «{city}» الان در دسترس نیست. کمی بعد دوباره امتحان کن."
                     return msg
-                if not msg:
-                    return f"⚠️ آب‌وهوای «{city}» الان در دسترس نیست. کمی بعد دوباره امتحان کن."
-                return msg
+                except Exception as gw_exc:
+                    logger.warning("get_weather failed city=%s: %s", city, gw_exc)
+                    return f"⚠️ دریافت آب‌وهوای «{city}» ممکن نشد. کمی بعد دوباره امتحان کن."
             except Exception as exc:
                 logger.warning("weather fast_path failed city=%s: %s", city, exc)
                 return f"⚠️ دریافت آب‌وهوای «{city}» ممکن نشد. کمی بعد دوباره امتحان کن."
