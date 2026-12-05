@@ -31,10 +31,13 @@ _WEATHER_FOLLOW_RE = re.compile(
     r"(?:"
     r"چند\s*روز(?:\s*دیگه|\s*دیگر|\s*آینده)?"
     r"|فردا|پس\s*فردا|پسفردا"
-    r"|هفته\s*(?:آینده|بعد|بعدی)"
-    r"|پیش\s*بینی\s*(?:چند\s*روزه|هفتگی|هفته)"
+    r"|هفته\s*(?:آینده|بعد|بعدی|جاری)"
+    r"|تا\s*آخر\s*هفته|تا\s*اخر\s*هفته|تا\s*پایان\s*هفته"
+    r"|آخر\s*هفته|اخر\s*هفته|پایان\s*هفته"
+    r"|این\s*هفته|طی\s*(?:چند\s*)?روز\s*(?:آینده|بعد)?"
+    r"|پیش\s*بینی\s*(?:چند\s*روزه|هفتگی|هفته|هوا)?"
     r"|هوای\s*(?:فردا|چند\s*روز|هفته)"
-    r"|وضعیت\s*هوا\s*(?:فردا|چند\s*روز)"
+    r"|وضعیت\s*هوا\s*(?:فردا|چند\s*روز|هفته)"
     r")",
     re.I,
 )
@@ -175,7 +178,8 @@ def detect_fast_intent(text: str) -> Optional[str]:
                 return f"crypto:{sym}"
     # هوا / پیش‌بینی
     if re.search(r"هوا|آب\s*و\s*هوا|دما|باران|پیش\s*بینی", t, re.I):
-        if _WEATHER_FOLLOW_RE.search(t):
+        # «پیش‌بینی» یا بازه زمانی → چندروزه
+        if _WEATHER_FOLLOW_RE.search(t) or re.search(r"پیش\s*بینی", t, re.I):
             return "weather_forecast"
         return "weather"
     # follow-up زمانی خالص (چند روز دیگه / فردا) فقط اگر اخیراً هوا پرسیده شده
@@ -501,8 +505,9 @@ async def run_fast_path(text: str, chat_id: int | None = None, context_text: str
             )
             try:
                 if intent == "weather_forecast" or _WEATHER_FOLLOW_RE.search(text or ""):
+                    _days = 7 if re.search(r"هفته|week", text or "", re.I) else 5
                     msg = await asyncio.wait_for(
-                        asyncio.to_thread(_forecast_multi_day, city, 5),
+                        asyncio.to_thread(_forecast_multi_day, city, _days),
                         timeout=14.0,
                     )
                     if msg:
