@@ -689,6 +689,78 @@ async def try_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE, te
     except Exception as _wx:
         logger.debug("early weather followup skip: %s", _wx)
 
+    # follow-up خرید: قیمت بالاتر / ارزان‌تر / بودجه بیشتر — بدون تزریق کل کارت به AI
+    try:
+        _raw_u = (clean_group_prompt(text, bot_uname) or (text or "")).strip()
+        _prev = bot_prev_text or ""
+        if _prev and re.search(r"نتایج\s*خرید|🛒", _prev) and re.search(
+            r"(?:قیمت\s*بالاتر|گرون\s*تر|گران\s*تر|بودجه\s*بیشتر|"
+            r"قیمت\s*پایین\s*تر|ارزون\s*تر|ارزان\s*تر|بودجه\s*کمتر|"
+            r"دبل\s*برست|فقط\s*ست|فقط\s*کت\s*و\s*شلوار|"
+            r"گزینه\s*بهتر|مدل\s*بهتر|بیشتر\s*بگرد)",
+            _raw_u,
+            re.I,
+        ):
+            # استخراج کوئری پایه از عنوان کارت: «نتایج خرید — X»
+            base_q = ""
+            m = re.search(r"نتایج\s*خرید\s*[—\-–:]\s*([^\n]+)", _prev)
+            if m:
+                base_q = m.group(1).strip()
+            if not base_q:
+                m = re.search(r"خرید\s*[—\-–:]\s*([^\n]+)", _prev)
+                if m:
+                    base_q = m.group(1).strip()
+            # بودجه قبلی
+            prev_budget = 0
+            m = re.search(r"سقف\s*([\d,،]+)\s*تومان", _prev)
+            if m:
+                try:
+                    prev_budget = int(re.sub(r"[,،]", "", m.group(1)))
+                except Exception:
+                    prev_budget = 0
+            if not prev_budget:
+                m = re.search(r"بودجه\s*([\d,،]+)", _prev)
+                if m:
+                    try:
+                        prev_budget = int(re.sub(r"[,،]", "", m.group(1)))
+                    except Exception:
+                        prev_budget = 0
+            # تنظیم بودجه جدید
+            new_budget = prev_budget or 5_000_000
+            if re.search(r"بالاتر|گرون|گران|بیشتر", _raw_u, re.I):
+                new_budget = int(new_budget * 1.8) if new_budget else 8_000_000
+            elif re.search(r"پایین|ارزون|ارزان|کمتر", _raw_u, re.I):
+                new_budget = max(500_000, int(new_budget * 0.7)) if new_budget else 3_000_000
+            # پاکسازی base_q
+            base_q = re.sub(r"(?:تا\s*)?رنج.*$", "", base_q).strip() or "کت و شلوار مردانه"
+            shop_text = f"برام {base_q} تا {new_budget} تومان پیدا کن"
+            if re.search(r"دبل\s*برست", _prev + _raw_u, re.I) and "دبل" not in base_q:
+                shop_text = f"برام {base_q} دبل برست تا {new_budget} تومان پیدا کن"
+            notice = await message.reply_text("🛒 در حال جستجوی گزینه‌های جدید...")
+            try:
+                from bot.handlers.group_parts.fast_path import run_fast_path
+                fp = await run_fast_path(shop_text, chat_id=getattr(chat, "id", None))
+                if not fp:
+                    try:
+                        from bot.features.market.shopping import search_shopping
+                        fp = await search_shopping(
+                            query=base_q, source="all", max_results=8, max_price=new_budget
+                        )
+                    except TypeError:
+                        fp = await search_shopping(query=f"{base_q} تا {new_budget} تومان", source="all", max_results=8)
+                    except Exception:
+                        fp = None
+                if fp:
+                    await message.reply_text(str(fp)[:4000], parse_mode="HTML", disable_web_page_preview=False)
+                    return True
+            finally:
+                try:
+                    await notice.delete()
+                except Exception:
+                    pass
+    except Exception as _spf:
+        logger.debug("shop price followup skip: %s", _spf)
+
     # ادامهٔ پاسخ ربات: وقتی به پیام خود ربات ریپلای شده، متن همان پیام را به پرامپت بچسبان
     # تا «تحلیل کامل‌تر / بیشتر توضیح بده» موضوع قبلی را گم نکند و به موضوع بی‌ربط نپرد.
     if reply_bot_target(message, context) and message.reply_to_message:
@@ -705,6 +777,9 @@ async def try_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE, te
             bot_prev = _re.sub(r"\n?💬\s*ریپلای یا منشن\s*=\s*ادامه\s*$", "", bot_prev).strip()
         else:
             import re as _re
+        # کارت خرید را کامل به AI تزریق نکن (باعث خراب شدن جستجو می‌شود)
+        if bot_prev and re.search(r"نتایج\s*خرید|🛒", bot_prev) and len(bot_prev) > 400:
+            bot_prev = ""
         if bot_prev and len((prompt or "").strip()) <= 160:
             is_follow = (intent == "followup") or bool(
                 _re.search(
