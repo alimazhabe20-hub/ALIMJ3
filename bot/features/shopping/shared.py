@@ -580,6 +580,13 @@ def _clean_query(text: str) -> str:
     )
     q = re.sub(r"(?:زیر|تا|حداکثر|بودجه)\s*(?:هزار|میلیون|میلیارد|تومان|تومن)\b", " ", q, flags=re.I)
     q = re.sub(r"\b\d+[.,٬]?\d*\s*(?:هزار|میلیون|میلیارد)\s*(?:تومان|تومن)?\b", " ", q, flags=re.I)
+    # «تا رنج قیمت ۵ میلیون»
+    q = re.sub(
+        r"(?:تا\s*)?رنج\s*(?:قیمت(?:ی)?)?\s*(?:[\d۰-۹]+(?:[.,٬][\d۰-۹]+)?\s*)?(?:هزار|میلیون|میلیارد|تومان|تومن)?",
+        " ",
+        q,
+        flags=re.I,
+    )
     q = re.sub(r"https?://\S+", " ", q)
     q = re.sub(r"\s+", " ", q).strip(" ؟?!،,")
     return q or str(text or "").strip()
@@ -773,7 +780,20 @@ def _relevance(title: str, query: str) -> float:
     nt = {aliases.get(x, x) for x in tt}
     overlap = len(nq & nt) / max(1, len(nq))
     phrase = 25.0 if _clean_query(query).lower() in title.lower() else 0.0
-    return overlap * 100 + phrase
+    score = overlap * 100 + phrase
+    # رتبه نرم پوشاک: ست کامل بالاتر از کت تک (بدون حذف نتیجه)
+    tl = str(title or "").lower().replace("ي", "ی").replace("ك", "ک")
+    ql = str(query or "").lower().replace("ي", "ی").replace("ك", "ک")
+    if re.search(r"کت\s*و?\s*شلوار|کت\s*شلوار", ql):
+        if re.search(r"کت\s*و\s*شلوار|کت\s*شلوار|ست\s*کت", tl):
+            score += 30.0
+        if re.search(r"دبل\s*برست|دبل‌برست|۶\s*دکمه|6\s*دکمه|شش\s*دکمه", tl):
+            score += 35.0
+        if re.search(r"کت\s*تک", tl) and not re.search(r"شلوار", tl):
+            score -= 20.0
+        if re.search(r"زنانه|بانوان", tl) and not re.search(r"زنانه|بانوان", ql):
+            score -= 40.0
+    return score
 
 
 def _cache_key(query: str, source: str, max_price: int, foreign: bool) -> str:
