@@ -875,7 +875,7 @@ def _cpu_generation(query: str) -> int | None:
         g = int(m.group(1))
         return g if 1 <= g <= 15 else None
     # i7-3770 → نسل ۳ / i7 13700 → نسل ۱۳
-    m = re.search(r"(?:core\s*)?i[3579]\s*[-]?\s*(\d{4,5})", q, re.I)
+    m = re.search(r"(?:core\s*)?i[3579]\s*[-]?\s*(\d{4,5})[A-Za-z]{0,3}", q, re.I)
     if m:
         n = int(m.group(1))
         if n >= 10000:
@@ -886,32 +886,52 @@ def _cpu_generation(query: str) -> int | None:
 
 
 def _title_cpu_generation(title: str) -> int | None:
-    t = _digits(str(title or "")).lower()
-    m = re.search(r"(?:core\s*)?i[3579]\s*[-]?\s*(\d{4,5})\b", t, re.I)
-    if m:
-        n = int(m.group(1))
-        if n >= 10000:
-            return n // 1000
-        if 1000 <= n <= 9999:
-            return n // 1000
-    m = re.search(r"\b(1[0-5]|[1-9])(?:th|nd|rd|st)?\s*gen", t, re.I)
-    if m:
-        return int(m.group(1))
+    """Infer Intel Core generation from title (model number or explicit gen)."""
+    t = _digits(str(title or "")).lower().replace("ي", "ی").replace("ك", "ک")
+    # Explicit نسل N
     m = re.search(r"نسل\s*(\d{1,2})", t)
     if m:
         g = int(m.group(1))
-        return g if 1 <= g <= 15 else None
+        if 1 <= g <= 15:
+            return g
+    # English gen marker
+    m = re.search(r"\b(1[0-5]|[1-9])(?:th|nd|rd|st)?\s*gen(?:eration)?\b", t, re.I)
+    if m:
+        return int(m.group(1))
+    # Model numbers: i7-3770 → 3, i7-9700 → 9, i7-12700 → 12, i9-13900 → 13
+    m = re.search(r"(?:core\s*)?i[3579]\s*[-]?\s*(\d{4,5})[A-Za-z]{0,3}\b", t, re.I)
+    if m:
+        n = int(m.group(1))
+        if n >= 10000:  # 10400, 12700, 13700, 14700
+            return n // 1000
+        if 1000 <= n <= 9999:  # 3770, 4770, 7700, 9700
+            return n // 1000
+    # Ryzen generation markers (optional, keep simple)
+    m = re.search(r"ryzen\s*(?:\d\s*)?(\d{4})", t, re.I)
+    if m:
+        n = int(m.group(1))
+        # 5600 → 5, 7600 → 7 (approx)
+        if 1000 <= n <= 9999:
+            return n // 1000
     return None
 
 
 def _is_cpu_false_positive(title: str, query: str) -> bool:
+    """Reject laptops and wrong CPU generations when user asked for a discrete CPU."""
     if not _cpu_intent(query):
         return False
     tl = str(title or "").lower().replace("ي", "ی").replace("ك", "ک")
-    # لپ‌تاپ / مینی‌پی‌سی / مادربرد alone without cpu product context
-    if re.search(r"لپ\s*تاپ|لپتاپ|laptop|notebook|مک\s*بوک|macbook", tl):
+    # Systems that contain a CPU but are not a discrete processor SKU
+    if re.search(
+        r"لپ\s*تاپ|لپتاپ|laptop|notebook|مک\s*بوک|macbook|"
+        r"سرفیس|surface\s*book|surface\s*pro|all\s*in\s*one|"
+        r"مینی\s*پی\s*سی|mini\s*pc|سیستم\s*آماده|کیس\s*آماده|"
+        r"کامپیوتر\s*آماده|assembly",
+        tl,
+        re.I,
+    ):
         return True
-    # باید نشانه پردازنده باشد
+    # Must look like a CPU product
     if not re.search(
         r"(?:پردازنده|\bcpu\b|core\s*i[3579]|رایزن|ryzen|tray|باکس|box|"
         r"intel|اینتل|amd)",
@@ -921,8 +941,20 @@ def _is_cpu_false_positive(title: str, query: str) -> bool:
         return True
     want_gen = _cpu_generation(query)
     got_gen = _title_cpu_generation(title)
+    # Hard reject wrong generation when both sides are known
     if want_gen is not None and got_gen is not None and want_gen != got_gen:
         return True
+    # If user asked for a specific gen and title has a clear higher/lower model number family
+    if want_gen is not None and got_gen is None:
+        # Reject obvious modern high-end model numbers leaked in title text without parse
+        if re.search(r"i[3579]\s*[-]?\s*(1[0-4]\d{3}|[4-9]\d{3})[A-Za-z]{0,3}\b", tl, re.I):
+            # parsed should have caught it; if not, still try
+            m = re.search(r"i[3579]\s*[-]?\s*(\d{4,5})[A-Za-z]{0,3}\b", tl, re.I)
+            if m:
+                n = int(m.group(1))
+                g = n // 1000 if n >= 1000 else None
+                if g and g != want_gen:
+                    return True
     return False
 
 
@@ -1193,10 +1225,11 @@ def _shopping_product_match(row: dict, query: str, intent: dict) -> bool:
                 if len(significant) >= 2 and "مصنوعی" in significant:
                     if not re.search(r"جنسی|سکسی|واژن|آلت|sex\s*toy|عروسک\s*جنسی", title, re.I):
                         return False
-    return True
 
+    # CPU generation / laptop false-positives (MUST run before accept)
     if _is_cpu_false_positive(title, query):
         return False
+    return True
 
 def _shopping_model_key(title: str) -> str:
     """کلید پایدار مدل — ظرفیت، رم، رنگ و تعداد سیم‌کارت حذف می‌شوند."""
@@ -1762,9 +1795,14 @@ def _query_variants(query: str, budget: int) -> list[str]:
         if gen == 3:
             variants = [
                 "پردازنده intel core i7-3770",
-                "cpu i7 3770",
+                "cpu i7-3770",
                 "core i7 3770 tray",
+                "core i7 3770 box",
+                "پردازنده i7 3770",
                 "پردازنده i7 نسل 3",
+                "intel core i7 3770",
+                "i7-3770K",
+                "i7-3770S",
                 q,
             ] + variants
         elif gen == 4:
