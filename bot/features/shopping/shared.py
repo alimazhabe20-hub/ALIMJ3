@@ -2475,10 +2475,10 @@ async def search_shopping(
                     "snappshop.ir", "emalls.ir",
                 ]
         else:
-            # Default Iranian shopping sources are deliberately limited to
-            # the requested priority pair: Digikala first, then Torob.
-            # Other stores are searched only when the user names them.
-            domains = ["digikala.com", "torob.com"]
+            # Default Iranian sources (priority order):
+            # Digikala → Torob → Technolife → SnappShop
+            # Other stores only when user names them or asks for broader search.
+            domains = ["digikala.com", "torob.com", "technolife.ir", "snappshop.ir"]
 
         rows: list[dict] = []
 
@@ -2490,9 +2490,14 @@ async def search_shopping(
             want_dk = (not domain) or domain in ("digikala.com",)
             want_tb = (not domain) or domain in ("torob.com",)
             want_sh = domain == "shopino.app"
+            want_tl = (not domain) or domain in ("technolife.ir",)
+            want_ss = (not domain) or domain in ("snappshop.ir",)
             # فروشگاه انحصاری غیر از پروایدرهای مستقیم → API عمومی نزن
-            if domain and domain not in ("digikala.com", "torob.com", "shopino.app"):
-                want_dk = want_tb = want_sh = False
+            if domain and domain not in (
+                "digikala.com", "torob.com", "shopino.app",
+                "technolife.ir", "snappshop.ir",
+            ):
+                want_dk = want_tb = want_sh = want_tl = want_ss = False
             # اگر دیجی‌کالا circuit باز است، از اول ترب را هم بگیر تا خالی نماند
             if domain == "digikala.com" and _circuit_is_open("digikala"):
                 want_tb = True
@@ -2524,6 +2529,22 @@ async def search_shopping(
                             other_rows.extend(batch)
                     except Exception as exc:
                         logger.debug("Shopino supplementary search failed: %s", exc)
+            if want_tl:
+                for v in variants[:1]:
+                    try:
+                        batch = await _direct_technolife(v, max_price, max(6, max_results // 2))
+                        if isinstance(batch, list):
+                            other_rows.extend(batch)
+                    except Exception as exc:
+                        logger.debug("Technolife search failed: %s", exc)
+            if want_ss:
+                for v in variants[:1]:
+                    try:
+                        batch = await _direct_snappshop(v, max_price, max(6, max_results // 2))
+                        if isinstance(batch, list):
+                            other_rows.extend(batch)
+                    except Exception as exc:
+                        logger.debug("SnappShop search failed: %s", exc)
             for x in dk_rows:
                 x["_verified_direct"] = True
             for x in other_rows:
@@ -3136,4 +3157,12 @@ async def _digikala_html_fallback(query: str, max_price: int, limit: int):
 def _digikala_product_url(item: dict) -> str:
     from bot.features.shopping.providers.digikala import _digikala_product_url as _impl
     return _impl(item)
+
+async def _direct_technolife(query: str, max_price: int, limit: int):
+    from bot.features.shopping.providers.technolife import _direct_technolife as _impl
+    return await _impl(query, max_price, limit)
+
+async def _direct_snappshop(query: str, max_price: int, limit: int):
+    from bot.features.shopping.providers.snappshop import _direct_snappshop as _impl
+    return await _impl(query, max_price, limit)
 

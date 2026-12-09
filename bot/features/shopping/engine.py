@@ -1,10 +1,14 @@
-"""Shopping engine — compatibility module.
+"""Shopping engine — public compatibility facade.
 
 Implementation is split across:
-  - shared.py (orchestration, ranking, history)
-  - providers/digikala.py
-  - providers/torob.py
-  - providers/shopino.py
+  - shared.py   (orchestration + remaining helpers)
+  - models.py   (constants + ProductResult)
+  - circuit.py  (breaker + retry)
+  - cache.py    (memory + Redis)
+  - ranking.py  (score, diversify, cross-validate)
+  - history.py  (price history)
+  - alerts.py   (price alerts)
+  - providers/  (digikala, torob, shopino, technolife, snappshop)
 """
 from bot.features.shopping.shared import *  # noqa: F401,F403
 from bot.features.shopping.shared import (  # noqa: F401
@@ -24,4 +28,6 @@ from bot.features.shopping.shared import (  # noqa: F401
     _direct_digikala,
     _direct_torob,
     _direct_shopino,
+    _direct_technolife,
+    _direct_snappshop,
 )

@@ -1,4 +1,8 @@
-"""Shopping feature package (layered)."""
+"""Shopping feature package (layered v3.3+).
+
+Modules:
+  models, circuit, cache, ranking, history, alerts, providers/*
+"""
 from bot.features.shopping.shared import (
     ProductResult,
     search_shopping,
@@ -14,6 +18,7 @@ from bot.features.shopping.shared import (
     _budget,
     _explicit_domain,
 )
+
 __all__ = [
     "ProductResult", "search_shopping", "compare_products",
     "shopping_price_history", "create_shopping_price_alert",
