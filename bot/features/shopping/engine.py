@@ -30,4 +30,6 @@ from bot.features.shopping.shared import (  # noqa: F401
     _direct_shopino,
     _direct_technolife,
     _direct_snappshop,
+    _direct_emalls,
+    _direct_basalam,
 )

@@ -2492,12 +2492,14 @@ async def search_shopping(
             want_sh = domain == "shopino.app"
             want_tl = (not domain) or domain in ("technolife.ir",)
             want_ss = (not domain) or domain in ("snappshop.ir",)
+            want_em = domain == "emalls.ir"  # only when user asks (or expand later)
+            want_bs = domain == "basalam.com"
             # فروشگاه انحصاری غیر از پروایدرهای مستقیم → API عمومی نزن
             if domain and domain not in (
                 "digikala.com", "torob.com", "shopino.app",
-                "technolife.ir", "snappshop.ir",
+                "technolife.ir", "snappshop.ir", "emalls.ir", "basalam.com",
             ):
-                want_dk = want_tb = want_sh = want_tl = want_ss = False
+                want_dk = want_tb = want_sh = want_tl = want_ss = want_em = want_bs = False
             # اگر دیجی‌کالا circuit باز است، از اول ترب را هم بگیر تا خالی نماند
             if domain == "digikala.com" and _circuit_is_open("digikala"):
                 want_tb = True
@@ -2545,6 +2547,22 @@ async def search_shopping(
                             other_rows.extend(batch)
                     except Exception as exc:
                         logger.debug("SnappShop search failed: %s", exc)
+            if want_em:
+                for v in variants[:1]:
+                    try:
+                        batch = await _direct_emalls(v, max_price, max(6, max_results // 2))
+                        if isinstance(batch, list):
+                            other_rows.extend(batch)
+                    except Exception as exc:
+                        logger.debug("Emalls search failed: %s", exc)
+            if want_bs:
+                for v in variants[:1]:
+                    try:
+                        batch = await _direct_basalam(v, max_price, max(6, max_results // 2))
+                        if isinstance(batch, list):
+                            other_rows.extend(batch)
+                    except Exception as exc:
+                        logger.debug("Basalam search failed: %s", exc)
             for x in dk_rows:
                 x["_verified_direct"] = True
             for x in other_rows:
@@ -3164,5 +3182,13 @@ async def _direct_technolife(query: str, max_price: int, limit: int):
 
 async def _direct_snappshop(query: str, max_price: int, limit: int):
     from bot.features.shopping.providers.snappshop import _direct_snappshop as _impl
+    return await _impl(query, max_price, limit)
+
+async def _direct_emalls(query: str, max_price: int, limit: int):
+    from bot.features.shopping.providers.emalls import _direct_emalls as _impl
+    return await _impl(query, max_price, limit)
+
+async def _direct_basalam(query: str, max_price: int, limit: int):
+    from bot.features.shopping.providers.basalam import _direct_basalam as _impl
     return await _impl(query, max_price, limit)
 
