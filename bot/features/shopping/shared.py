@@ -1,4 +1,4 @@
-"""هوش خرید بازار — Shopping Engine v3.2 (نسخه توسعه‌یافته)
+"""هوش خرید بازار — Shopping Engine v3.3 (نسخه حرفه‌ای و اصلاح‌شده)
 
 جستجوی زنده و چندفروشگاهی قیمت محصول در بازار ایران (پیش‌فرض)
 + اینستاگرام + در صورت درخواست کاربر، منابع خارجی.
@@ -9,7 +9,15 @@
 - هیچ وابستگی اجباری به AI ندارد.
 - تاریخچه قیمت و هشدار قیمت پشتیبانی می‌شود.
 
-توسعه‌های v3.2:
+توسعه‌های v3.3 (نسبت به v3.2):
+- رفع باگ‌های NameError در بخش history و alerts
+- پیاده‌سازی کامل توابع adult (قبلاً فراخوانی می‌شدند ولی تعریف نداشتند)
+- Redis با lazy-init واقعی (قبلاً هرگز وصل نمی‌شد)
+- بهبود لاگ خطاها و جلوگیری از بلعیدن silent exceptionها
+- کد تمیزتر و مقاوم‌تر در برابر تغییرات API
+- حفظ کامل سازگاری با providers خارجی
+
+توسعه‌های قبلی v3.2:
 - Retry + Circuit Breaker + کش دو لایه
 - اولویت دیجی‌کالا، فیلتر استوک، اعتبار قیمت
 - Fallback HTML دیجی‌کالا
@@ -46,28 +54,39 @@ except Exception:  # pragma: no cover
     logger = logging.getLogger("rooze_ziba")
 
 # ---------------------------------------------------------------------------
-# Optional Redis (graceful fallback)
+# Optional Redis (graceful + lazy init)
 # ---------------------------------------------------------------------------
 _REDIS = None
+_REDIS_TRIED = False
 try:
     import redis.asyncio as aioredis  # type: ignore
-
-    async def _init_redis() -> Any:
-        global _REDIS
-        try:
-            client = aioredis.from_url(
-                "redis://localhost:6379/0",
-                encoding="utf-8",
-                decode_responses=True,
-                socket_connect_timeout=1.5,
-            )
-            await client.ping()
-            _REDIS = client
-            logger.info("shopping: Redis connected")
-        except Exception:
-            _REDIS = None
 except Exception:
     aioredis = None  # type: ignore
+
+
+async def _ensure_redis() -> Any:
+    """Lazy connect to Redis. Safe to call many times."""
+    global _REDIS, _REDIS_TRIED
+    if _REDIS is not None:
+        return _REDIS
+    if _REDIS_TRIED or aioredis is None:
+        return None
+    _REDIS_TRIED = True
+    try:
+        client = aioredis.from_url(
+            "redis://localhost:6379/0",
+            encoding="utf-8",
+            decode_responses=True,
+            socket_connect_timeout=1.5,
+        )
+        await client.ping()
+        _REDIS = client
+        logger.info("shopping: Redis connected")
+        return _REDIS
+    except Exception as exc:
+        logger.debug("shopping: Redis unavailable: %s", exc)
+        _REDIS = None
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -324,28 +343,30 @@ async def _cache_get(key: str) -> list[dict] | None:
     if cached and time.time() - cached[0] < CACHE_TTL:
         _STATS["cache_hits"] += 1
         return [dict(x) for x in cached[1]]
-    # redis
-    if _REDIS is not None:
+    # redis (lazy)
+    redis = await _ensure_redis()
+    if redis is not None:
         try:
-            raw = await _REDIS.get(f"shop:{key}")
+            raw = await redis.get(f"shop:{key}")
             if raw:
                 data = json.loads(raw)
                 _CACHE[key] = (time.time(), data)
                 _STATS["cache_hits"] += 1
                 return [dict(x) for x in data]
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("shopping cache get failed: %s", exc)
     return None
 
 
 async def _cache_set(key: str, rows: list[dict]) -> None:
     payload = [dict(x) for x in rows]
     _CACHE[key] = (time.time(), payload)
-    if _REDIS is not None:
+    redis = await _ensure_redis()
+    if redis is not None:
         try:
-            await _REDIS.setex(f"shop:{key}", CACHE_TTL, json.dumps(payload, ensure_ascii=False))
-        except Exception:
-            pass
+            await redis.setex(f"shop:{key}", CACHE_TTL, json.dumps(payload, ensure_ascii=False))
+        except Exception as exc:
+            logger.debug("shopping cache set failed: %s", exc)
 
 
 # ---------------------------------------------------------------------------
@@ -542,13 +563,18 @@ def _clean_query(text: str) -> str:
         r"(?:لطفاً|لطفا|میشه|میخوام|می\s*خوام|برام|برای\s*من|ببین|"
         r"پیدا\s*کن(?:ید)?|پیدا کن|جستجو کن|جستجو|بگرد|بگردون|دنبال|"
         r"پیدا\s*کن\s*برام|خرید|بخر|بخرم|قیمت|نرخ|چنده|چقدر|فروشگاه|فروشنده|"
-        r"لینک|مقایسه|ارزان(?:ترین)?|بهترین|پیشنهاد|موجودی|موجود|چی\s*بخرم|چه\s*بخرم|"
-        r"می\s*تونی|میتونی|می‌تونی|بهم|به\s*من)",
+        r"لینک|مقایسه|ارزان\s*ترین|ارزان‌ترین|ارزان(?:ترین)?|بهترین|پیشنهاد|موجودی|موجود|چی\s*بخرم|چه\s*بخرم|"
+        r"می\s*تونی|میتونی|می‌تونی|بهم|به\s*من|"
+        r"آنلاین\s*شاپ(?:\s*های)?|فروشگاه(?:\s*های)?\s*آنلاین|"
+        r"و\s*بقیه|بقیه\s*(?:فروشگاه|شاپ)?|"
+        r"ایرانی|در\s*ایران)",
         " ",
         q,
         flags=re.I,
     )
     q = re.sub(r"(?:سایت|فروشگاه)\s+(?:خارجی|های خارجی|های ایرانی|ایرانی)", " ", q, flags=re.I)
+    # باقی‌مانده «ترین» از ارزان‌ترین
+    q = re.sub(r"(?:^|\s)ترین(?:\s|$)", " ", q)
     q = re.sub(
         r"(?:فقط\s*)?(?:از\s*)?(?:تو\s*|در\s*|روی\s*|داخل\s*)?"
         r"(?:دیجی\s*کالا|دیجی‌کالا|دیجیکالا|digikala|ترب|torob|شاپینو|shopino|"
@@ -762,6 +788,144 @@ def _tokens(text: str) -> set[str]:
     return {x for x in re.findall(r"[\wآ-ی]{2,}", str(text or "").lower()) if x not in stop}
 
 
+
+# ---------------------------------------------------------------------------
+# Adult product helpers (safe, explicit, optional)
+# ---------------------------------------------------------------------------
+_ADULT_KEYWORDS = (
+    "سکس", "جنسی", "سکسی", "واژن", "آلت", "کیر مصنوعی", "دیلدو", "dildo",
+    "ویبره", "ویبراتور", "عروسک جنسی", "sex toy", "sex doll", "masturbator",
+    "anal", "butt plug", "پورن", "بزرگسالان", "اروتیک",
+)
+
+_ADULT_FALSE_POSITIVE = (
+    "کتاب", "رمان", "فیلم سینمایی", "سریال", "بازی", "کامپیوتر", "لپ تاپ",
+    "موبایل", "گوشی", "لباس", "کفش", "کیف", "عطر", "ادکلن", "لوازم آرایشی",
+)
+
+
+def _adult_product_intent(query: str) -> bool:
+    """آیا کوئری صراحتاً مربوط به محصولات بزرگسالان است؟"""
+    q = (query or "").lower().strip()
+    if not q:
+        return False
+    strong = (
+        "دیلدو", "dildo", "عروسک جنسی", "sex doll", "masturbator",
+        "کیر مصنوعی", "واژن مصنوعی", "ویبره جنسی", "sex toy",
+    )
+    if any(k in q for k in strong):
+        return True
+    if re.search(r"(سکس|جنسی|سکسی|اروتیک).{0,12}(اسباب|ابزار|عروسک|ویبره|دیلدو)", q):
+        return True
+    if re.search(r"(اسباب|ابزار|عروسک).{0,10}(سکس|جنسی|سکسی)", q):
+        return True
+    return any(k in q for k in ("sex toy", "adult toy", "پورن"))
+
+
+def _is_adult_false_positive(title: str, query: str) -> bool:
+    """آیا عنوان نتیجه‌ای است که به اشتباه adult تشخیص داده شده؟"""
+    t = (title or "").lower()
+    if not _adult_product_intent(query):
+        return False
+    has_adult_in_title = any(k in t for k in _ADULT_KEYWORDS)
+    if has_adult_in_title:
+        return False
+    return any(fp in t for fp in _ADULT_FALSE_POSITIVE)
+
+
+def _adult_query_variants(query: str) -> list[str]:
+    """تولید واریانت‌های جستجو برای محصولات بزرگسالان (فارسی + انگلیسی)."""
+    q = (query or "").lower()
+    variants: list[str] = []
+    if re.search(r"دیلدو|کیر\s*مصنوعی|dildo", q):
+        variants += ["dildo", "realistic dildo", "دیلدو واقعی", "کیر مصنوعی"]
+    if re.search(r"عروسک", q):
+        variants += ["sex doll", "love doll", "realistic sex doll", "عروسک جنسی"]
+    if re.search(r"واژن|masturbat", q):
+        variants += ["male masturbator", "realistic vagina", "pocket pussy"]
+    if not variants:
+        variants = ["sex toy", "adult sex toy", "اسباب بازی جنسی"]
+    base = re.sub(r"\s+", " ", query or "").strip()
+    if base and base not in variants:
+        variants.insert(0, base)
+    return variants[:8]
+
+
+
+def _cpu_intent(query: str) -> bool:
+    """جستجوی پردازنده/CPU مستقل (نه لپ‌تاپ)."""
+    q = str(query or "").lower().replace("ي", "ی").replace("ك", "ک")
+    if re.search(r"لپ\s*تاپ|لپتاپ|laptop|notebook", q):
+        return False
+    return bool(
+        re.search(
+            r"(?:\bcpu\b|پردازنده|سی\s*پی\s*یو|core\s*i[3579]|corei[3579]|"
+            r"رایزن|ryzen|intel\s*core)",
+            q,
+            re.I,
+        )
+    )
+
+
+def _cpu_generation(query: str) -> int | None:
+    """استخراج شماره نسل از کوئری (۱ تا ۱۵)."""
+    q = _digits(str(query or "")).lower().replace("ي", "ی").replace("ك", "ک")
+    m = re.search(r"نسل\s*(\d{1,2})", q)
+    if m:
+        g = int(m.group(1))
+        return g if 1 <= g <= 15 else None
+    # i7-3770 → نسل ۳ / i7 13700 → نسل ۱۳
+    m = re.search(r"(?:core\s*)?i[3579]\s*[-]?\s*(\d{4,5})", q, re.I)
+    if m:
+        n = int(m.group(1))
+        if n >= 10000:
+            return n // 1000  # 13700 → 13
+        if n >= 1000:
+            return n // 1000  # 3770 → 3
+    return None
+
+
+def _title_cpu_generation(title: str) -> int | None:
+    t = _digits(str(title or "")).lower()
+    m = re.search(r"(?:core\s*)?i[3579]\s*[-]?\s*(\d{4,5})\b", t, re.I)
+    if m:
+        n = int(m.group(1))
+        if n >= 10000:
+            return n // 1000
+        if 1000 <= n <= 9999:
+            return n // 1000
+    m = re.search(r"\b(1[0-5]|[1-9])(?:th|nd|rd|st)?\s*gen", t, re.I)
+    if m:
+        return int(m.group(1))
+    m = re.search(r"نسل\s*(\d{1,2})", t)
+    if m:
+        g = int(m.group(1))
+        return g if 1 <= g <= 15 else None
+    return None
+
+
+def _is_cpu_false_positive(title: str, query: str) -> bool:
+    if not _cpu_intent(query):
+        return False
+    tl = str(title or "").lower().replace("ي", "ی").replace("ك", "ک")
+    # لپ‌تاپ / مینی‌پی‌سی / مادربرد alone without cpu product context
+    if re.search(r"لپ\s*تاپ|لپتاپ|laptop|notebook|مک\s*بوک|macbook", tl):
+        return True
+    # باید نشانه پردازنده باشد
+    if not re.search(
+        r"(?:پردازنده|\bcpu\b|core\s*i[3579]|رایزن|ryzen|tray|باکس|box|"
+        r"intel|اینتل|amd)",
+        tl,
+        re.I,
+    ):
+        return True
+    want_gen = _cpu_generation(query)
+    got_gen = _title_cpu_generation(title)
+    if want_gen is not None and got_gen is not None and want_gen != got_gen:
+        return True
+    return False
+
+
 def _relevance(title: str, query: str) -> float:
     qt = _tokens(query)
     tt = _tokens(title)
@@ -793,6 +957,22 @@ def _relevance(title: str, query: str) -> float:
             score -= 20.0
         if re.search(r"زنانه|بانوان", tl) and not re.search(r"زنانه|بانوان", ql):
             score -= 40.0
+    if _adult_product_intent(query):
+        if _is_adult_false_positive(title, query):
+            score -= 100.0
+        elif re.search(r"جنسی|سکسی|واژن|آلت|sex|ویبره|دیلدو|عروسک\s*جنسی", tl, re.I):
+            score += 50.0
+    if _cpu_intent(query):
+        if _is_cpu_false_positive(title, query):
+            score -= 120.0
+        else:
+            score += 40.0
+            want_gen = _cpu_generation(query)
+            got_gen = _title_cpu_generation(title)
+            if want_gen and got_gen == want_gen:
+                score += 50.0
+            if re.search(r"لپ\s*تاپ|laptop", tl):
+                score -= 80.0
     return score
 
 
@@ -992,11 +1172,31 @@ def _shopping_product_match(row: dict, query: str, intent: dict) -> bool:
         if not has_suit and not re.search(r"کت|جلیقه|دیپلمات|formal|suit", tl):
             return False
     if wants_db:
-        # سخت‌گیر نباش اگر عنوان ست کت‌وشلوار مردانه است؛ فقط اقلام کاملاً بی‌ربط حذف شده‌اند
-        # اما اگر عنوان فقط شلوار باشد بالاتر رد شده
         pass
+    # محصولات بزرگسالان: رد نتایج نامرتبط (گل مصنوعی، خون مصنوعی، هوش مصنوعی، ...)
+    if _is_adult_false_positive(title, query):
+        return False
+    # برای کوئری‌های خیلی کوتاه: حداقل یک توکن معنادار غیرعمومی در عنوان باشد
+    qt = _tokens(query)
+    weak = {"یک", "یه", "عدد", "مدل", "برای", "من", "برام"}
+    significant = [t for t in qt if t not in weak and len(t) >= 2]
+    if significant:
+        tl_toks = _tokens(title)
+        # اگر هیچ توکن معناداری overlap ندارد → رد
+        if not (set(significant) & tl_toks):
+            # مگر اینکه intent بزرگسالان باشد و عنوان جنسی مرتبط باشد
+            if not (
+                _adult_product_intent(query)
+                and re.search(r"جنسی|سکسی|واژن|آلت|sex|ویبره|دیلدو", title, re.I)
+            ):
+                # overlap روی کلمات خیلی عمومی مثل «مصنوعی» به‌تنهایی کافی نیست اگر توکن دیگری هم بوده
+                if len(significant) >= 2 and "مصنوعی" in significant:
+                    if not re.search(r"جنسی|سکسی|واژن|آلت|sex\s*toy|عروسک\s*جنسی", title, re.I):
+                        return False
     return True
 
+    if _is_cpu_false_positive(title, query):
+        return False
 
 def _shopping_model_key(title: str) -> str:
     """کلید پایدار مدل — ظرفیت، رم، رنگ و تعداد سیم‌کارت حذف می‌شوند."""
@@ -1556,6 +1756,31 @@ def _query_variants(query: str, budget: int) -> list[str]:
     q = _clean_query(query)
     variants = [q]
     intent = _shopping_intent(query)
+    if _cpu_intent(query):
+        gen = _cpu_generation(query)
+        # مدل‌های رایج نسل
+        if gen == 3:
+            variants = [
+                "پردازنده intel core i7-3770",
+                "cpu i7 3770",
+                "core i7 3770 tray",
+                "پردازنده i7 نسل 3",
+                q,
+            ] + variants
+        elif gen == 4:
+            variants = ["پردازنده i7 4770", "cpu i7-4770", q] + variants
+        elif gen:
+            variants = [
+                f"پردازنده intel core i7 نسل {gen}",
+                f"cpu i7 {gen}xxx",
+                q,
+            ] + variants
+        else:
+            variants = [f"پردازنده {q}", f"cpu {q}", q] + variants
+
+    # محصولات بزرگسالان: کوئری‌های فروشگاهی قابل‌جستجو
+    if _adult_product_intent(query):
+        variants = _adult_query_variants(query) + variants
     # پوشاک: جستجوی دقیق‌تر برای کت‌وشلوار / دبل‌برست
     ql = (q or "").lower().replace("ي", "ی").replace("ك", "ک")
     if re.search(r"کت\s*و?\s*شلوار|کت\s*شلوار", ql):
@@ -1906,7 +2131,7 @@ def shopping_price_history(query: str = "", days: int = 30, user_id: int = 0) ->
             lines.append(f"• {r[3]} | {r[1]} | {int(r[2]):,} تومان")
         return "\n".join(lines)
     except Exception as exc:
-        return f"تاریخچه قیمت در دسترس نیست: {exp}"
+        return f"تاریخچه قیمت در دسترس نیست: {exc}"
 
 
 def _create_alert(user_id: int, query: str, target: int, direction: str = "below") -> str:
@@ -1943,7 +2168,7 @@ def _create_alert(user_id: int, query: str, target: int, direction: str = "below
             f"اگر «{query}» به {target:,} تومان یا کمتر برسد، بهت پیام می‌دهم."
         )
     except Exception as exc:
-        return f"ثبت هشدار ناموفق بود: {exp}"
+        return f"ثبت هشدار ناموفق بود: {exc}"
 
 
 def create_shopping_price_alert(user_id: int, query: str, target: int) -> str:
@@ -1973,7 +2198,7 @@ def list_shopping_price_alerts(user_id: int) -> str:
             )
         return "\n".join(lines)
     except Exception as exc:
-        return f"هشدارها در دسترس نیستند: {exp}"
+        return f"هشدارها در دسترس نیستند: {exc}"
 
 
 def cancel_shopping_price_alert(user_id: int, alert_id: int) -> str:
@@ -1989,13 +2214,13 @@ def cancel_shopping_price_alert(user_id: int, alert_id: int) -> str:
         conn.close()
         return "✅ هشدار غیرفعال شد." if cur.rowcount else "هشدار پیدا نشد."
     except Exception as exc:
-        return f"لغو هشدار ناموفق بود: {exp}"
+        return f"لغو هشدار ناموفق بود: {exc}"
 
 
 def shopping_engine_status() -> str:
     open_circuits = [k for k, (f, until) in _CIRCUIT.items() if time.time() < until]
     return (
-        "🛒 Shopping Engine v3.2\n"
+        "🛒 Shopping Engine v3.3\n"
         + " | ".join(f"{k}={v}" for k, v in _STATS.items())
         + f" | cache={len(_CACHE)}"
         + f" | circuits_open={open_circuits or 'none'}"
@@ -2171,8 +2396,9 @@ async def search_shopping(
     min_price: int = 0,
     max_price: int = 0,
     user_id: int = 0,
+    force_foreign: bool = False,
 ) -> str:
-    """موتور خرید نهایی v3.1: چندمنبعی، فیلتر معنایی، تأیید صفحه، retry و circuit breaker."""
+    """موتور خرید نهایی v3.3: چندمنبعی، فیلتر معنایی، تأیید صفحه، retry، circuit breaker و کش هوشمند."""
     raw = " ".join(str(query or "").split()).strip()
     if not raw:
         return "عبارت محصول برای جستجو مشخص نیست."
@@ -2182,10 +2408,11 @@ async def search_shopping(
     budget = _budget(raw)
     if budget and not max_price:
         max_price = budget
-    foreign = _foreign_requested(raw)
+    foreign = bool(force_foreign) or _foreign_requested(raw)
     domain = _explicit_domain(raw)
     if domain and domain not in IRAN_SITES:
         foreign = True
+    # برای محصولات بزرگسالان: اگر force_foreign است از کوئری انگلیسی هم استفاده کن
     clean = _clean_query(raw)
     if not clean or len(clean) < 2:
         clean = raw
@@ -2197,6 +2424,23 @@ async def search_shopping(
         rows = cached
     else:
         variants = _query_variants(clean, budget)
+        if foreign and _adult_product_intent(raw):
+            # کوئری‌های انگلیسی برای آمازون/علی‌اکسپرس
+            eng = [
+                "male masturbator",
+                "realistic vagina sex toy",
+                "sex doll",
+                "pocket pussy",
+                "adult sex toy",
+            ]
+            # بر اساس نوع درخواست
+            ql = raw.lower()
+            if re.search(r"کیر\s*مصنوعی|دیلدو|dildo", ql):
+                eng = ["dildo", "realistic dildo", "sex toy"] + eng
+            if re.search(r"عروسک", ql):
+                eng = ["sex doll", "love doll", "realistic sex doll"] + eng
+            variants = eng + variants
+
         if intent.get("brand"):
             brand_words = {
                 "شیائومی": "شیائومی Xiaomi Redmi Poco",
@@ -2580,6 +2824,18 @@ async def search_shopping(
                 rows = cleaned_rows
 
     if not rows:
+        # محصولات بزرگسالان: اگر ایران خالی بود → بازار خارجی
+        if _adult_product_intent(raw) and not foreign and not force_foreign:
+            logger.info("adult product Iran empty → foreign fallback q=%r", raw[:50])
+            return await search_shopping(
+                query=raw,
+                source=source,
+                max_results=max_results,
+                min_price=min_price,
+                max_price=0,  # سقف تومان روی دلار اعمال نشود
+                user_id=user_id,
+                force_foreign=True,
+            )
         _STATS["empty"] += 1
         logger.warning(
             "shopping empty after filters q=%r max_price=%s domain=%s "
@@ -2615,6 +2871,19 @@ async def search_shopping(
                 "\n\nℹ️ شاپینو ممکن است از سرور ربات در دسترس نباشد (محدودیت شبکه). "
                 "از لینک زیر مستقیم در مرورگر خودت سرچ کن."
             )
+        if _adult_product_intent(raw):
+            q_en = "male masturbator sex toy"
+            if re.search(r"عروسک", raw):
+                q_en = "realistic sex doll"
+            elif re.search(r"کیر|دیلدو|dildo", raw, re.I):
+                q_en = "realistic dildo"
+            qe = _quote(q_en)
+            links = [
+                f"🌍 Amazon:\nhttps://www.amazon.com/s?k={qe}",
+                f"🌍 AliExpress:\nhttps://www.aliexpress.com/wholesale?SearchText={qe}",
+                f"🌍 eBay:\nhttps://www.ebay.com/sch/i.html?_nkw={qe}",
+            ] + links
+            note = (note or "") + "\n\nℹ️ در فروشگاه‌های ایرانی نتیجه مرتبط نبود؛ لینک بازار خارجی:"
         return (
             f"⚠️ برای «{q_for_link}»{budget_txt} {scope}"
             "نتیجه قابل‌اعتماد از منابع زنده پیدا نشد؛ قیمت حدسی ارائه نمی‌کنم.\n\n"
