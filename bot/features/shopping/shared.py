@@ -552,6 +552,23 @@ def _clean_title(title: str) -> str:
 def _clean_query(text: str) -> str:
     q = str(text or "").strip().replace("ي", "ی").replace("ك", "ک")
     q = re.sub(r"[\u200c\u200f\u200e]", " ", q)
+    # حذف پوشش پرامپت ادامه/ابزار (موضوع اصلی کاربر / ادامه بده ...)
+    q = re.sub(
+        r"^موضوع\s*اصلی\s*کاربر\s*:\s*",
+        " ",
+        q,
+        flags=re.I,
+    )
+    q = re.sub(
+        r"ادامه\s*بده\s*دقیقاً[\s\S]*?(?:---\s*ادامه\s*از\s*اینجا\s*---|---\s*انتهای\s*پاسخ\s*قبلی\s*---)",
+        " ",
+        q,
+        flags=re.I,
+    )
+    q = re.sub(r"---\s*انتهای\s*پاسخ\s*قبلی\s*---[\s\S]*$", " ", q, flags=re.I)
+    q = re.sub(r"---\s*ادامه\s*از\s*اینجا\s*---", " ", q, flags=re.I)
+    q = re.sub(r"ادامه\s*بده\s*دقیقا[ً]?[\s\S]*$", " ", q, flags=re.I)
+    q = re.sub(r"هیچ\s*بخشی\s*از\s*متن\s*قبلی[\s\S]*$", " ", q, flags=re.I)
     # حذف خطاب به ربات و تریگرها
     q = re.sub(
         r"(?:^|\s)(?:@?[A-Za-z0-9_]{3,}|ربات|بات|هوشمند|دستیار)(?:\s|$)",
@@ -578,7 +595,7 @@ def _clean_query(text: str) -> str:
     q = re.sub(
         r"(?:فقط\s*)?(?:از\s*)?(?:تو\s*|در\s*|روی\s*|داخل\s*)?"
         r"(?:دیجی\s*کالا|دیجی‌کالا|دیجیکالا|digikala|ترب|torob|شاپینو|shopino|"
-        r"تکنولایف|اسنپ\s*شاپ|ایمالز)",
+        r"تکنولایف|اسنپ\s*شاپ|ایمالز|باسلام|basalam|technolife|snappshop)",
         " ",
         q,
         flags=re.I,
@@ -760,6 +777,29 @@ def _explicit_domain(text: str) -> str:
             return domain
     m = re.search(r"(?:https?://)?(?:www\.)?([a-z0-9][a-z0-9.-]+\.[a-z]{2,})(?:/[^\s]*)?", q_low)
     return m.group(1).lower().rstrip(".") if m else ""
+
+
+
+def _explicit_domains(text: str) -> list[str]:
+    """استخراج همه فروشگاه‌های نام‌برده در متن (نه فقط اولی)."""
+    t = str(text or "").lower().replace("ي", "ی").replace("ك", "ک")
+    found: list[str] = []
+    pairs = [
+        (("دیجی کالا", "دیجی‌کالا", "دیجیکالا", "digikala"), "digikala.com"),
+        (("ترب", "torob"), "torob.com"),
+        (("شاپینو", "shopino"), "shopino.app"),
+        (("تکنولایف", "technolife"), "technolife.ir"),
+        (("اسنپ شاپ", "اسنپ‌شاپ", "snappshop"), "snappshop.ir"),
+        (("ایمالز", "emalls"), "emalls.ir"),
+        (("باسلام", "basalam"), "basalam.com"),
+        (("مقداد", "meghdad"), "meghdadit.com"),
+        (("موبایل.ir", "mobile.ir"), "mobile.ir"),
+    ]
+    for aliases, domain in pairs:
+        if any(a in t for a in aliases):
+            if domain not in found:
+                found.append(domain)
+    return found
 
 
 def _exclusive_store(text: str) -> bool:
@@ -2448,8 +2488,12 @@ async def search_shopping(
         max_price = budget
     foreign = bool(force_foreign) or _foreign_requested(raw)
     domain = _explicit_domain(raw)
+    named_domains = _explicit_domains(raw)
     if domain and domain not in IRAN_SITES:
         foreign = True
+    # اگر چند فروشگاه نام برده شد، همان‌ها را جستجو کن
+    if len(named_domains) > 1:
+        domain = ""  # از مسیر exclusive تک‌فروشگاهی خارج شو
     # برای محصولات بزرگسالان: اگر force_foreign است از کوئری انگلیسی هم استفاده کن
     clean = _clean_query(raw)
     if not clean or len(clean) < 2:
@@ -2496,7 +2540,9 @@ async def search_shopping(
         if intent.get("touch"):
             variants = [f"{v} گوشی هوشمند لمسی Android smartphone" for v in variants[:3]]
 
-        if domain:
+        if named_domains:
+            domains = list(named_domains)
+        elif domain:
             domains = [domain]
         elif foreign:
             domains = ["amazon.com", "ebay.com", "walmart.com", "aliexpress.com", ""]
