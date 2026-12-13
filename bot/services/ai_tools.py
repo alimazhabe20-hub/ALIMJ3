@@ -83,8 +83,24 @@ async def _get_market_prices() -> str:
 
 async def _search_shopping(query: str = "", source: str = "all", max_results: int = 12, min_price: int = 0, max_price: int = 0) -> str:
     from bot.features.market.shopping import search_shopping
+    import re as _re
+    q = str(query or "").strip()
+    # جلوگیری از تزریق پرامپت ادامه/حافظه به کوئری جستجو
+    if "موضوع اصلی کاربر" in q or "ادامه بده دقیقاً" in q or "ادامه بده دقیقا" in q:
+        m = _re.search(
+            r"موضوع\s*اصلی\s*کاربر\s*:\s*(.+?)(?:\n\n|ادامه\s*بده|$)",
+            q,
+            _re.I | _re.S,
+        )
+        if m:
+            q = m.group(1).strip()
+        q = _re.sub(r"ادامه\s*بده[\s\S]*$", " ", q, flags=_re.I).strip()
+        q = _re.sub(r"---+[\s\S]*$", " ", q).strip()
+    if not q:
+        q = str(query or "").strip()
+    src = str(source or "all").replace(" ", "")
     return await search_shopping(
-        query=query, source=source, max_results=int(max_results or 12),
+        query=q, source=src, max_results=int(max_results or 12),
         min_price=int(min_price or 0), max_price=int(max_price or 0),
     )
 
