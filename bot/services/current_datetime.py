@@ -81,10 +81,14 @@ def current_datetime(timezone_name: str = "", relative_day: int = 0) -> str:
         pass
 
     try:
-        from hijri_converter import Gregorian
+        from bot.api.calendar import get_hijri_date
 
-        hijri = Gregorian(now.year, now.month, now.day).to_hijri()
-        lines.append(f"قمری: {hijri.year}/{hijri.month:02d}/{hijri.day:02d}")
+        h = get_hijri_date(now.date() if hasattr(now, "date") else now, country="Iran") or {}
+        if h.get("year"):
+            lines.append(
+                f"قمری: {h['year']}/{int(h['month']):02d}/{int(h['day']):02d}"
+                f" ({h.get('month_name', '')}) [{h.get('source', 'api')}]"
+            )
     except Exception:
         pass
 
