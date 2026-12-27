@@ -133,9 +133,17 @@ from datetime import date
 # Auto-split part 5: _g2h
 def _g2h(g: date) -> dict:
     try:
-        # بدون هک یک‌روزه
-        h = Gregorian(g.year, g.month, g.day).to_hijri()
-        return {"day": h.day, "month": h.month, "month_name": HIJRI_MONTHS.get(h.month, str(h.month)), "year": h.year}
+        from bot.api.calendar import get_hijri_date
+        h = get_hijri_date(g, country="Iran") or {}
+        if h.get("year"):
+            return {
+                "day": int(h.get("day") or 0),
+                "month": int(h.get("month") or 0),
+                "month_name": h.get("month_name") or HIJRI_MONTHS.get(int(h.get("month") or 0), str(h.get("month"))),
+                "year": int(h.get("year") or 0),
+            }
+        conv = Gregorian(g.year, g.month, g.day).to_hijri()
+        return {"day": conv.day, "month": conv.month, "month_name": HIJRI_MONTHS.get(conv.month, str(conv.month)), "year": conv.year}
     except Exception:
         return {"day": 0, "month": 0, "month_name": "—", "year": 0}
 
@@ -276,8 +284,13 @@ def _ymd_diff(a, b):
 # Auto-split part 11: _g2h_safe
 def _g2h_safe(g):
     try:
-        h = Gregorian(g.year, g.month, g.day).to_hijri()
-        return h.year, h.month, h.day, HIJRI_MONTHS.get(h.month, str(h.month))
+        from bot.api.calendar import get_hijri_date
+        h = get_hijri_date(g, country="Iran") or {}
+        if h.get("year"):
+            m = int(h.get("month") or 0)
+            return int(h["year"]), m, int(h.get("day") or 0), h.get("month_name") or HIJRI_MONTHS.get(m, str(m))
+        conv = Gregorian(g.year, g.month, g.day).to_hijri()
+        return conv.year, conv.month, conv.day, HIJRI_MONTHS.get(conv.month, str(conv.month))
     except Exception:
         return None, None, None, "—"
 
@@ -587,7 +600,14 @@ def search_events(query: str) -> str:
     # قمری با روز مانده
     try:
         g = today.togregorian()
-        h = Gregorian(g.year, g.month, g.day).to_hijri()
+        from bot.api.calendar import get_hijri_date
+        _hd = get_hijri_date(g, country="Iran") or {}
+        if _hd.get("year"):
+            class _H: pass
+            h = _H()
+            h.year, h.month, h.day = int(_hd["year"]), int(_hd["month"]), int(_hd["day"])
+        else:
+            h = Gregorian(g.year, g.month, g.day).to_hijri()
     except Exception:
         h = None
     if h:

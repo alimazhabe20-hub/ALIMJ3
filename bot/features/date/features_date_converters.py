@@ -174,13 +174,23 @@ from datetime import date
 # Auto-split part 5: _gregorian_to_hijri
 def _gregorian_to_hijri(g: date) -> dict:
     try:
-        # بدون هک یک‌روزه — مطابق استاندارد و اکثر تقویم‌ها
-        h = Gregorian(g.year, g.month, g.day).to_hijri()
+        # تقویم رسمی ایران از طریق API مرکزی (با آفست هوشمند آفلاین)
+        from bot.api.calendar import get_hijri_date
+        h = get_hijri_date(g, country="Iran") or {}
+        if h.get("year"):
+            return {
+                "day": int(h.get("day") or 0),
+                "month": int(h.get("month") or 0),
+                "month_name": h.get("month_name") or HIJRI_MONTHS.get(int(h.get("month") or 0), str(h.get("month"))),
+                "year": int(h.get("year") or 0),
+            }
+        # fallback الگوریتمی فقط اگر API و آفست هر دو در دسترس نباشند
+        conv = Gregorian(g.year, g.month, g.day).to_hijri()
         return {
-            "day": h.day,
-            "month": h.month,
-            "month_name": HIJRI_MONTHS.get(h.month, str(h.month)),
-            "year": h.year,
+            "day": conv.day,
+            "month": conv.month,
+            "month_name": HIJRI_MONTHS.get(conv.month, str(conv.month)),
+            "year": conv.year,
         }
     except Exception:
         return {"day": 0, "month": 0, "month_name": "نامشخص", "year": 0}
