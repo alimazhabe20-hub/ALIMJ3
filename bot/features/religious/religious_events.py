@@ -18,8 +18,15 @@ def _to_shamsi_str(gregorian_date) -> str:
 # BEGIN MERGED LEGACY PART: religious_events_parts/part_002__hijri_label.py
 # Auto-split part 2: _hijri_label
 def _hijri_label(hijri) -> str:
-    month_name = HIJRI_MONTH_NAMES.get(hijri.month, str(hijri.month))
-    return f"{hijri.day} {month_name} {hijri.year}"
+    """Format the same Iran-based Hijri date used by the main calendar."""
+    if isinstance(hijri, dict):
+        month = int(hijri.get("month", 0) or 0)
+        day = int(hijri.get("day", 0) or 0)
+        year = int(hijri.get("year", 0) or 0)
+    else:
+        month, day, year = hijri.month, hijri.day, hijri.year
+    month_name = HIJRI_MONTH_NAMES.get(month, str(month))
+    return f"{day} {month_name} {year}"
 
 # END MERGED LEGACY PART: 
 # BEGIN MERGED LEGACY PART: religious_events_parts/part_003__events_for_gregorian.py
@@ -29,8 +36,8 @@ from typing import List
 def _events_for_gregorian(g_date) -> List[str]:
     """مناسبت‌های قمری یک روز میلادی — دقیقاً از منبع مشترک تقویم."""
     try:
-        h = Gregorian(g_date.year, g_date.month, g_date.day).to_hijri()
-        return get_hijri_events(h.month, h.day)
+        h = _hijri_for_gregorian(g_date)
+        return get_hijri_events(h["month"], h["day"])
     except Exception:
         return []
 
@@ -50,7 +57,7 @@ def get_today_religious_events() -> List[Tuple[str, str, str]]:
     if not names:
         return []
     try:
-        h = Gregorian(now.year, now.month, now.day).to_hijri()
+        h = _hijri_for_gregorian(now)
         q_label = _hijri_label(h)
     except Exception:
         q_label = "—"
@@ -79,7 +86,7 @@ def get_upcoming_religious_events(days: int = 30, limit: int = 25) -> List[Tuple
         if not names:
             continue
         try:
-            h = Gregorian(target.year, target.month, target.day).to_hijri()
+            h = _hijri_for_gregorian(target)
             q_label = _hijri_label(h)
         except Exception:
             q_label = "—"
@@ -108,12 +115,12 @@ def get_month_religious_events(hijri_year: Optional[int] = None, hijri_month: Op
     """
     today = datetime.now(tehran_tz).date()
     try:
-        today_h = Gregorian(today.year, today.month, today.day).to_hijri()
+        today_h = _hijri_for_gregorian(today)
     except Exception:
         return []
 
-    year = hijri_year or today_h.year
-    month = hijri_month or today_h.month
+    year = hijri_year or today_h["year"]
+    month = hijri_month or today_h["month"]
     results = []
     # حداکثر ۳۰ روز برای ماه‌های قمری
     for day in range(1, 31):
@@ -136,7 +143,7 @@ def religious_countdown(days: int = 30) -> str:
     """
     today = datetime.now(tehran_tz).date()
     try:
-        today_h = Gregorian(today.year, today.month, today.day).to_hijri()
+        today_h = _hijri_for_gregorian(today)
         today_q = _hijri_label(today_h)
     except Exception:
         today_q = "نامشخص"
@@ -177,14 +184,14 @@ def religious_month_view() -> str:
     """نمای ماه جاری قمری — شبیه تقویم ماهانه."""
     today = datetime.now(tehran_tz).date()
     try:
-        h = Gregorian(today.year, today.month, today.day).to_hijri()
+        h = _hijri_for_gregorian(today)
     except Exception:
         return "خطا در محاسبه تاریخ قمری."
 
-    month_name = HIJRI_MONTH_NAMES.get(h.month, str(h.month))
-    events = get_month_religious_events(h.year, h.month)
+    month_name = HIJRI_MONTH_NAMES.get(h["month"], str(h["month"]))
+    events = get_month_religious_events(h["year"], h["month"])
     lines = [
-        f"🕌 **مناسبت‌های ماه {month_name} {h.year}**",
+        f"🕌 **مناسبت‌های ماه {month_name} {h["year"]}**",
         "",
     ]
     if not events:
@@ -196,7 +203,7 @@ def religious_month_view() -> str:
         by_day.setdefault(day, []).append(name)
 
     for day in sorted(by_day.keys()):
-        mark = " ← امروز" if day == h.day else ""
+        mark = " ← امروز" if day == h["day"] else ""
         names = "، ".join(by_day[day])
         lines.append(f"• روز {day}: {names}{mark}")
 
@@ -212,6 +219,7 @@ from hijri_converter import Gregorian
 
 from bot.config import config
 from bot.utils.utils_events import get_hijri_events
+from bot.api.calendar import get_hijri_date
 
 tehran_tz = pytz.timezone(config.TIMEZONE)
 
@@ -220,5 +228,13 @@ HIJRI_MONTH_NAMES = {
     5: "جمادی‌الاول", 6: "جمادی‌الثانی", 7: "رجب", 8: "شعبان",
     9: "رمضان", 10: "شوال", 11: "ذی‌قعده", 12: "ذی‌الحجه",
 }
+
+
+def _hijri_for_gregorian(g_date):
+    """Use the same country-specific Hijri calculation as the main calendar."""
+    result = get_hijri_date(g_date, country="Iran") or {}
+    if not all(int(result.get(key, 0) or 0) > 0 for key in ("day", "month", "year")):
+        raise ValueError("Hijri date is unavailable")
+    return result
 
 
