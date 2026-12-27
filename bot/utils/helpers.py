@@ -413,8 +413,18 @@ def get_calendar_text(year, month, day, user_id):
 
         country = get_user_country(user_id) or "Iran"
         hijri = get_hijri_date(target.togregorian(), country=country)
-        hijri_events_list = get_hijri_events(hijri['month'], hijri['day'])
-        hijri_text = chr(10).join([f"• {e}" for e in hijri_events_list]) if hijri_events_list else "• هیچ مناسبت قمری خاصی ثبت نشده است."
+        hijri_event_details = get_hijri_event_details(hijri['month'], hijri['day'])
+        if hijri_event_details:
+            _kind_icons = {"شادی": "🎉", "عزا": "🖤", "رخداد": "📌"}
+            _hijri_lines = []
+            for _event in hijri_event_details:
+                _icon = _kind_icons.get(_event.get("type"), "•")
+                _hijri_lines.append(f"{_icon} [{_event.get('type', 'مناسبت')}] {_event.get('title', '')}")
+                if _event.get("note"):
+                    _hijri_lines.append(f"   ↳ { _event['note'] }")
+            hijri_text = chr(10).join(_hijri_lines)
+        else:
+            hijri_text = "• هیچ مناسبت قمری خاصی در فهرست ویکی شیعه ثبت نشده است."
 
         city = get_user_city(user_id) or "تهران"
         country = get_user_country(user_id) or "Iran"
@@ -489,7 +499,8 @@ def get_calendar_text(year, month, day, user_id):
             f"📅 {date_str}" + chr(10) +
             f"🌙 قمری: {to_persian_num(hijri['day'])} {hijri['month_name']} {to_persian_num(hijri['year'])}" + chr(10)*2 +
             f"📌 مناسبت‌های شمسی:" + chr(10) + shamsi_text + chr(10)*2 +
-            f"📌 مناسبت‌های قمری:" + chr(10) + hijri_text + chr(10)*2 +
+            f"📌 مناسبت‌های قمری (بر پایه فهرست ویکی شیعه):" + chr(10) + hijri_text + chr(10) +
+            f"🔗 [منبع مناسبت‌های شیعه: ویکی شیعه](https://fa.wikishia.net/view/فهرست_مناسبت‌های_شیعه)" + chr(10)*2 +
             f"⏰ اوقات شرعی ({city}) — همین روز" + chr(10) + prayer_text + chr(10)*2 +
             f"🌦️ آب و هوا (۷ روز از این تاریخ)" + chr(10) + weather_text + chr(10)*2 +
             "🔄 با دکمه‌های زیر روز یا ماه را تغییر دهید."
@@ -517,7 +528,7 @@ import jdatetime
 import pytz
 from datetime import datetime
 from bot.config import config
-from bot.api.calendar import get_today_tehran, get_today_local, get_hijri_date, get_shamsi_events, get_hijri_events
+from bot.api.calendar import get_today_tehran, get_today_local, get_hijri_date, get_shamsi_events, get_hijri_events, get_hijri_event_details
 from bot.api.prayer import get_prayer_times, get_next_prayer_time, get_prayer_times_for_date
 from bot.api.api_weather import get_weather, format_weather
 from bot.api.tgju import get_market_prices
