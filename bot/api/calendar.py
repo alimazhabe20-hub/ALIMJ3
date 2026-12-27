@@ -10,7 +10,7 @@ import pytz
 import requests
 from hijri_converter import Gregorian
 
-from bot.utils.utils_events import shamsi_events, hijri_events
+from bot.utils.utils_events import shamsi_events, hijri_events, get_wikishia_event_details
 
 HIJRI_API = "https://theshia.org/api/v1/hijri"
 
@@ -127,5 +127,16 @@ def get_shamsi_events(year, month, day):
 
 
 def get_hijri_events(hijri_month, hijri_day):
-    key = f"{hijri_month}-{hijri_day}"
-    return hijri_events.get(key, ["هیچ مناسبت قمری خاصی ثبت نشده است."])
+    """نام مناسبت‌های شیعه؛ داده‌ها دقیقاً از فهرست ویکی شیعه می‌آیند."""
+    try:
+        return [row["title"] for row in get_wikishia_event_details(hijri_month, hijri_day)]
+    except Exception:
+        return []
+
+
+def get_hijri_event_details(hijri_month, hijri_day):
+    """جزئیات مناسبت شامل نوع، عنوان و یادداشت منبع ویکی شیعه."""
+    try:
+        return get_wikishia_event_details(hijri_month, hijri_day)
+    except Exception:
+        return []
