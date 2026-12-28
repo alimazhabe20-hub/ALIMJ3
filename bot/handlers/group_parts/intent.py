@@ -4,6 +4,19 @@ from __future__ import annotations
 import re
 from typing import Optional, Tuple, Dict, Any
 
+FA_DIGITS_TABLE = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+
+
+def normalize_fa(text: str | None) -> str:
+    """نرمال‌سازی استاندارد متن فارسی."""
+    t = str(text or "").strip()
+    if not t:
+        return ""
+    t = t.replace("ي", "ی").replace("ك", "ک").replace("\u200c", " ")
+    t = __import__("re").sub(r"\s+", " ", t).strip()
+    return t
+
+
 
 # پاک کردن حافظه: «پاک کردن حافظه»، «حذف حافظه ربات»، «حافظه رو پاک کن»، «ریست حافظه»، «همه چی رو فراموش کن»
 CLEAR_MEMORY_RE = re.compile(
