@@ -781,7 +781,16 @@ async def try_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE, te
         if bot_prev and re.search(r"نتایج\s*خرید|🛒", bot_prev) and len(bot_prev) > 400:
             bot_prev = ""
         if bot_prev and len((prompt or "").strip()) <= 160:
-            is_follow = (intent == "followup") or bool(
+            is_place = (intent == "place_from_media") or bool(
+                _re.search(
+                    r"(?:کجا\s*ست|کجاست|کجا\s*بود|کجا\s*هست|"
+                    r"کجای\s*(?:دنیا|جهان)|کدام\s*(?:کشور|شهر|منطقه)|"
+                    r"لوکیشن|مکان\s*(?:ش|شو)?|ببین\s*کجا)",
+                    prompt or "",
+                    _re.I,
+                )
+            )
+            is_follow = (intent == "followup") or is_place or bool(
                 _re.search(
                     r"(?:بیشتر|ادامه|کامل\s*تر|کاملتر|جزئیات|توضیح|تحلیل\s*کامل|"
                     r"دقیق\s*تر|عمیق\s*تر|مفصل\s*تر|بیشتر\s*بگو)",
@@ -789,21 +798,50 @@ async def try_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE, te
                     _re.I,
                 )
             ) or bool(VAGUE_RE.match(prompt or ""))
-            if is_follow or len((prompt or "").strip()) <= 40:
+            if is_follow or is_place or len((prompt or "").strip()) <= 40:
                 user_req = (prompt or "ادامه بده / کامل‌تر توضیح بده").strip()
-                prompt = (
-                    "کاربر می‌خواهد ادامه/تحلیل کامل‌تر دربارهٔ همین پاسخ قبلی ربات.\n"
-                    "موضوع را عوض نکن و دربارهٔ چیز دیگری صحبت نکن.\n"
-                    "پاسخ قبلی ربات:\n«"
-                    + bot_prev[:1800]
-                    + "»\n\nدرخواست کاربر: "
-                    + user_req
-                )
+                if is_place:
+                    prompt = (
+                        "کاربر می‌پرسد مکان/لوکیشن صحنهٔ توصیف‌شده در پاسخ قبلی کجاست.\n"
+                        "از روی همان توصیف قبلی حدس بزن کشور/منطقه/ویژگی جغرافیایی را.\n"
+                        "ابزار آب‌وهوا صدا نزن و دربارهٔ دمای شهر پیش‌فرض حرف نزن.\n"
+                        "اگر مطمئن نیستی، ۲–۳ احتمال منطقی بده و بگو حدس است.\n"
+                        "پاسخ قبلی ربات:\n«"
+                        + bot_prev[:1800]
+                        + "»\n\nسؤال کاربر: "
+                        + user_req
+                    )
+                else:
+                    prompt = (
+                        "کاربر می‌خواهد ادامه/تحلیل کامل‌تر دربارهٔ همین پاسخ قبلی ربات.\n"
+                        "موضوع را عوض نکن و دربارهٔ چیز دیگری صحبت نکن.\n"
+                        "پاسخ قبلی ربات:\n«"
+                        + bot_prev[:1800]
+                        + "»\n\nدرخواست کاربر: "
+                        + user_req
+                    )
                 logger.info(
                     "group_reply followup-to-bot injected prev_len=%s q=%r",
                     len(bot_prev),
                     (intent_q or user_req)[:60],
                 )
+
+    # مکان صحنه بدون ریپلای: از حافظه گروه آخرین تحلیل رسانه را بگیر
+    if intent == "place_from_media" and "پاسخ قبلی ربات" not in (prompt or ""):
+        try:
+            from bot.handlers.group_parts.group_memory import get_context
+            hist = get_context(chat.id, user_id=getattr(user, "id", None), max_turns=8, for_prompt=True) or ""
+            if hist:
+                prompt = (
+                    "کاربر می‌پرسد مکان/لوکیشن صحنهٔ ویدیو یا عکس قبلی کجاست.\n"
+                    "از روی زمینهٔ مکالمه حدس بزن. ابزار آب‌وهوا صدا نزن.\n"
+                    "اگر مطمئن نیستی ۲–۳ احتمال بده.\n\n"
+                    f"زمینه گروه:\n{hist[-2500:]}\n\n"
+                    f"سؤال: {(intent_q or prompt or text or '').strip()}"
+                )
+                logger.info("group_reply place_from_media via memory hist_len=%s", len(hist))
+        except Exception as _pm_exc:
+            logger.debug("place_from_media memory skip: %s", _pm_exc)
 
     # 0) متن/زیرنویس آهنگ (متنی یا ارجاع به ویس/آهنگ قبلی)
     try:
@@ -905,7 +943,18 @@ async def try_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE, te
             return True
         if group_fast_path_enabled(chat.id):
             from bot.handlers.group_parts.fast_path import run_fast_path, detect_fast_intent
-            intent = detect_fast_intent(prompt)
+            _raw_for_fp = (prompt or text or "")
+            _is_place_q = bool(re.search(
+                r"(?:کجا\s*ست|کجاست|کجا\s*بود|کجا\s*هست|ببین\s*کجا|لوکیشن|"
+                r"کدام\s*(?:کشور|شهر|منطقه)|کجای\s*(?:دنیا|جهان))",
+                _raw_for_fp,
+                re.I,
+            )) and not re.search(r"(?:هوا|دما|باران|پیش\s*بینی)", _raw_for_fp, re.I)
+            # اگر سؤال مکان صحنه است، fast-path (هوا/قیمت) را رد کن
+            if _is_place_q or intent == "place_from_media":
+                intent = None
+            else:
+                intent = detect_fast_intent(prompt)
             status_msg = None
             # برای خرید (کند) پیام زنده بفرست تا گروه حس انتظار نداشته باشد
             if intent == "shop":
@@ -941,7 +990,9 @@ async def try_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE, te
                 except Exception as _st_exc:
                     logger.debug("shop status message failed: %s", _st_exc)
                     status_msg = None
-            fp = await run_fast_path(prompt, chat_id=getattr(chat, 'id', None), context_text=bot_prev_text)
+            fp = None
+            if intent is not None:
+                fp = await run_fast_path(prompt, chat_id=getattr(chat, 'id', None), context_text=bot_prev_text)
             logger.info("group_reply fast_path result=%s", "HIT" if fp else "MISS")
             if fp:
                 markup = None
