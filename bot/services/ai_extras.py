@@ -648,12 +648,16 @@ def build_continue_prompt(user_id: int, answer_id: str = "") -> Optional[str]:
     tail = prev[-900:] if len(prev) > 900 else prev
     base = (
         "ادامه بده دقیقاً از جایی که پاسخ قبلی قطع شد. "
-        "هیچ بخشی از متن قبلی را تکرار نکن. مستقیم ادامه بده.\n\n"
+        "هیچ بخشی از متن قبلی را تکرار نکن. مستقیم ادامه بده. "
+        "این ادامهٔ همان پاسخ است، نه درخواست خرید کالا.\n\n"
         f"--- انتهای پاسخ قبلی ---\n{tail}\n--- ادامه از اینجا ---"
     )
     if prompt:
-        return f"موضوع اصلی کاربر: {prompt}\n\n{base}"
-    return base
+        return (
+            "[CONTINUE_ANSWER]\n"
+            f"موضوع اصلی کاربر: {prompt}\n\n{base}"
+        )
+    return "[CONTINUE_ANSWER]\n" + base
 
 # END MERGED LEGACY PART: 
 import io
