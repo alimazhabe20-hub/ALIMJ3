@@ -435,15 +435,30 @@ def wants_music_id(text: str) -> bool:
 
 
 def wants_lyrics(text: str) -> bool:
+    """فقط وقتی کاربر واقعاً متن/زیرنویس آهنگ می‌خواهد — نه هر جمله‌ای که اتفاقی کلمه‌ای شبیه دارد."""
     t = _norm_fa_music(text)
+    # رد کردن جملات محاوره‌ای غیرموسیقی
+    if re.search(
+        r"(?:فکر\s*کردم|گمان\s*کردم|حدس\s*می‌?زنم|به\s*نظرم|"
+        r"کجا|مکان|لوکیشن|کوه|رودخانه|شهر|کشور|ویدیو|عکس)",
+        t,
+        re.I,
+    ) and not re.search(
+        r"(?:متن\s*آهنگ|زیرنویس|lyrics?|متن\s*ترانه|زیرنویسش)",
+        t,
+        re.I,
+    ):
+        return False
     return bool(
         re.search(
             r"(?:"
-            r"متن\s*آهنگ|متن\s*ترانه|ترانه|"
-            r"زیرنویس|زیر\s*نویس|subtitle|captions?|"
-            r"lyrics|lyric|"
-            r"متنشو|متن\s*شو|زیرنویسشو|زیرنویسش|"
-            r"lyric\s*این|متن\s*این\s*آهنگ"
+            r"متن\s*آهنگ|متن\s*ترانه|"
+            r"زیرنویس(?:ش|شو)?|زیر\s*نویس|"
+            r"subtitle|captions?|lyrics|lyric|"
+            r"متنشو|متن\s*شو|"
+            r"lyric\s*این|متن\s*این\s*آهنگ|"
+            r"(?:متن|بده|بفرست|چی(?:ه)?|چیست)\s*ترانه|ترانه\s*(?:رو|را)?\s*(?:بده|بفرست|بگو)|"
+            r"خواننده\s+.+?\s+آهنگ\s+.+"
             r")",
             t,
             re.I,
@@ -476,8 +491,32 @@ def wants_previous_lyrics(text: str) -> bool:
 
 
 def parse_artist_title(text: str) -> Optional[tuple[str, str]]:
-    """استخراج (artist, title) از متن کاربر."""
+    """استخراج (artist, title) از متن کاربر.
+
+    فقط وقتی ساختار واضح خواننده/آهنگ یا الگوی جداکننده باشد —
+    جملات محاوره‌ای («من فکر کردم …») عنوان آهنگ نیستند.
+    """
     t = _norm_fa_music(text)
+    raw = t
+    # جملات غیرموسیقی را رد کن
+    if re.search(
+        r"(?:فکر\s*کردم|گمان\s*کردم|حدس\s*می‌?زنم|به\s*نظرم|"
+        r"کجا\s*ست|کجاست|این\s*ویدیو|این\s*عکس|دسته\s*بندی)",
+        raw,
+        re.I,
+    ) and not re.search(r"(?:خواننده|آهنگ|ترانه|lyrics?|زیرنویس)", raw, re.I):
+        return None
+
+    # خواننده X آهنگ Y — قبل از حذف کلیدواژه‌ها روی متن اصلی
+    m = re.search(
+        r"(?:خواننده|خواننده‌اش|artist|singer)\s*[:\-]?\s*(.+?)\s+"
+        r"(?:آهنگ|ترانه|عنوان|title|song)\s*[:\-]?\s*(.+)$",
+        raw,
+        re.I,
+    )
+    if m:
+        return m.group(1).strip(' :-'), m.group(2).strip(' :-')
+
     t = re.sub(
         r"(?:ربات|بات|لطفاً|لطفا|میخوام|می‌خوام|بده|بفرست|پیدا\s*کن)",
         " ",
@@ -485,36 +524,32 @@ def parse_artist_title(text: str) -> Optional[tuple[str, str]]:
         flags=re.I,
     )
     t = re.sub(
-        r"(?:متن|زیرنویس|lyrics|lyric|آهنگ|ترانه)\s*",
+        r"(?:متن|زیرنویس|lyrics|lyric)\s*",
         " ",
         t,
         flags=re.I,
     )
     t = re.sub(r"\s+", " ", t).strip(" :-–—|")
 
-    # خواننده X آهنگ Y
-    m = re.search(
-        r"(?:خواننده|خواننده‌اش|artist|singer)\s*[:\-]?\s*(.+?)\s+"
-        r"(?:آهنگ|ترانه|عنوان|title|song)\s*[:\-]?\s*(.+)$",
-        t,
-        re.I,
-    )
-    if m:
-        return m.group(1).strip(' :-'), m.group(2).strip(' :-')
-
-    # X - Y  یا  X – Y
+    # X - Y  یا  X – Y (هر دو طرف باید شبیه نام باشند، نه جمله)
     m = re.search(r"^(.{2,40}?)\s*[-–—]\s*(.{2,60})$", t)
     if m:
-        return m.group(1).strip(), m.group(2).strip()
+        a, b = m.group(1).strip(), m.group(2).strip()
+        if " " not in a or len(a.split()) <= 4:
+            return a, b
 
     # by Artist
     m = re.search(r"^(.+?)\s+by\s+(.+)$", t, re.I)
     if m:
         return m.group(2).strip(), m.group(1).strip()
 
-    # فقط عنوان اگر کوتاه است
-    if 2 <= len(t) <= 60 and not re.search(r"[؟?]", t):
-        # بدون artist
+    # فقط عنوان کوتاه — وقتی نشانهٔ موسیقی در متن اصلی باشد
+    if (
+        2 <= len(t) <= 60
+        and not re.search(r"[؟?]", t)
+        and re.search(r"(?:آهنگ|ترانه|lyric|زیرنویس|خواننده|song|music)", raw, re.I)
+        and not re.search(r"(?:فکر\s*کردم|گمان|حدس|به\s*نظرم|کجا|ویدیو|عکس)", raw, re.I)
+    ):
         return "", t
     return None
 
