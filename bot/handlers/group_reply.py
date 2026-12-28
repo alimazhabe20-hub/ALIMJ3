@@ -854,8 +854,20 @@ async def try_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE, te
             remember_song,
         )
         _pl = (prompt or text or "").strip()
-        _want_ly = wants_lyrics(_pl) or wants_previous_lyrics(_pl)
-        if _want_ly or wants_music_id(_pl):
+        # اگر بحث مکان/تحلیل ویدیو است، مسیر آهنگ را فعال نکن
+        _place_talk = bool(re.search(
+            r"(?:فکر\s*کردم|گمان\s*کردم|حدس\s*می‌?زنم|به\s*نظرم|"
+            r"کجا\s*ست|کجاست|کوه|رودخانه|مکان|لوکیشن|"
+            r"این\s*ویدیو|دسته\s*بندی|چین|ایران)",
+            _pl,
+            re.I,
+        )) and not re.search(
+            r"(?:متن\s*آهنگ|زیرنویس|lyrics?|خواننده\s*.+\s*آهنگ)",
+            _pl,
+            re.I,
+        )
+        _want_ly = (not _place_talk) and (wants_lyrics(_pl) or wants_previous_lyrics(_pl))
+        if (not _place_talk) and (_want_ly or wants_music_id(_pl)):
             # الف) ریپلای به ویس/آهنگ → شناسایی + متن
             rm = message.reply_to_message
             audio_src = None
