@@ -2,24 +2,27 @@
 پاسخ‌های هوشمند برای درخواست‌هایی که محدودیت واقعی تلگرام دارند
 یا نیاز به توضیح قابلیت ربات دارند (نه رد خشک AI).
 
-- آنلاین/آفلاین: تلگرام به ربات‌ها وضعیت آنلاین نمی‌دهد
-- ارسال پیام خصوصی به کاربر دیگر: فقط اگر خودش قبلاً ربات را استارت کرده باشد
-- ارسال پیام داخل همین گروه: ممکن است
-- نقش‌آفرینی/اسم مستعار فان: مجاز و دوستانه
-- «وقتی فلان نفر پیام داد بگو X»: ذخیره پیام معلق و تحویل هنگام پیام بعدی او
+نسخه بهبودیافته:
+- پایدارسازی پیام‌های معلق در SQLite (با fallback به حافظه)
+- فرار دادن کامل HTML برای جلوگیری از خطای parse_mode
 """
 from __future__ import annotations
 
+import html
 import re
 import time
-from typing import Optional, Tuple, Dict, Any
+from typing import Any, Dict, Optional, Tuple
 
 from bot.logger import logger
 
-# chat_id -> list of pending {target_norm, target_display, text, from_user_id, from_name, created}
+# Fallback در حافظه (فقط اگر دیتابیس در دسترس نباشد)
 _PENDING: Dict[int, list] = {}
 _PENDING_TTL = 6 * 3600  # 6 hours
 _PENDING_MAX_PER_CHAT = 12
+
+
+def _esc(s: str | None) -> str:
+    return html.escape(str(s or ""), quote=False)
 
 
 def _norm_name(s: str) -> str:
@@ -29,7 +32,36 @@ def _norm_name(s: str) -> str:
     return s
 
 
-def _clean_pending() -> None:
+def _ensure_pending_table() -> bool:
+    try:
+        from bot.database_core import get_db_connection
+        conn = get_db_connection()
+        try:
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS group_pending_messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    chat_id INTEGER NOT NULL,
+                    target_norm TEXT NOT NULL,
+                    target_display TEXT NOT NULL,
+                    text TEXT NOT NULL,
+                    from_user_id INTEGER,
+                    from_name TEXT NOT NULL DEFAULT '',
+                    created_at REAL NOT NULL
+                )"""
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_group_pending_chat ON group_pending_messages(chat_id, created_at)"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        return True
+    except Exception as exc:
+        logger.debug("pending table unavailable, using RAM fallback: %s", exc)
+        return False
+
+
+def _clean_pending_ram() -> None:
     now = time.time()
     for cid in list(_PENDING.keys()):
         items = [p for p in _PENDING.get(cid, []) if now - p.get("created", 0) < _PENDING_TTL]
@@ -41,7 +73,6 @@ def _clean_pending() -> None:
 
 # ── الگوهای تشخیص ──────────────────────────────────────────────────────────
 
-# «هر وقت X آنلاین شد بهش بگو ...»
 ONLINE_NOTIFY_RE = re.compile(
     r"(?:"
     r"(?:هر\s*وقت|وقتی|هرزمان|هر\s*زمان|به\s*محض\s*اینکه|به\s*مجرد)\s+"
@@ -55,7 +86,6 @@ ONLINE_NOTIFY_RE = re.compile(
     re.I,
 )
 
-# «به X بگو / پیام بفرست / صدا بزن» (ارسال به کاربر دیگر)
 SEND_TO_USER_RE = re.compile(
     r"(?:"
     r"(?:به|برای)\s+([^\s،,]+(?:\s+[^\s،,]{1,20}){0,2})\s+"
@@ -68,12 +98,11 @@ SEND_TO_USER_RE = re.compile(
     re.I,
 )
 
-# «وقتی X توی گروه پیام داد / اومد بگو ...»
 WHEN_SPEAKS_RE = re.compile(
     r"(?:"
     r"(?:هر\s*وقت|وقتی|هرزمان)\s+"
     r"([^\s،,]{2,30}(?:\s+[^\s،,]{1,20}){0,2})\s+"
-    r"(?:پیام\s*(?:داد|بده|فرستاد|فرستاد)|اومد|آمد|حرف\s*زد|صحبت\s*کرد|نوشت)"
+    r"(?:پیام\s*(?:داد|بده|فرستاد)|اومد|آمد|حرف\s*زد|صحبت\s*کرد|نوشت)"
     r".{0,10}?"
     r"(?:بهش\s*)?(?:بگو|بفرست|بگو\s*که)"
     r"|"
@@ -84,7 +113,6 @@ WHEN_SPEAKS_RE = re.compile(
     re.I,
 )
 
-# درخواست فان / اسم مستعار / نقش‌آفرینی
 FUN_ROLEPLAY_RE = re.compile(
     r"(?:"
     r"(?:صداش\s*کن|صدا\s*بزن|بهش\s*بگو|اسمش\s*رو\s*بذار|اسم\s*مستعار|لقب)"
@@ -96,7 +124,6 @@ FUN_ROLEPLAY_RE = re.compile(
     re.I,
 )
 
-# درخواست اطلاعات شخصی کاربر دیگر
 PERSONAL_INFO_RE = re.compile(
     r"(?:"
     r"(?:اسم\s*(?:واقعی|حقیقی|کامل)|نام\s*(?:واقعی|حقیقی)|اطلاعات\s*شخصی|شماره|آیدی\s*عددی|یوزرنیم\s*واقعی)"
@@ -110,16 +137,11 @@ PERSONAL_INFO_RE = re.compile(
 
 
 def detect_capability_intent(text: str) -> Tuple[Optional[str], Dict[str, Any]]:
-    """
-    Returns (intent_name, meta) or (None, {}).
-    intents: online_notify, send_to_user, when_speaks, fun_roleplay, personal_info
-    """
     t = (text or "").strip()
     if not t:
         return None, {}
 
     if ONLINE_NOTIFY_RE.search(t):
-        # استخراج نام هدف اگر ممکن باشد
         m = re.search(
             r"(?:هر\s*وقت|وقتی)\s+([^\s،,]{2,25}(?:\s+[^\s،,]{1,15}){0,2})\s+(?:آنلاین|آن\s*لاین|online)",
             t,
@@ -130,10 +152,7 @@ def detect_capability_intent(text: str) -> Tuple[Optional[str], Dict[str, Any]]:
 
     if WHEN_SPEAKS_RE.search(t):
         m = WHEN_SPEAKS_RE.search(t)
-        target = ""
-        if m:
-            target = (m.group(1) or m.group(2) or "").strip()
-        # متنی که باید گفته شود
+        target = (m.group(1) or m.group(2) or "").strip() if m else ""
         msg_m = re.search(r"(?:بگو|بفرست|بگو\s*که)\s*[:：]?\s*(.+)$", t, re.I | re.S)
         payload = (msg_m.group(1).strip() if msg_m else "")[:500]
         return "when_speaks", {"target": target, "payload": payload, "raw": t}
@@ -146,9 +165,7 @@ def detect_capability_intent(text: str) -> Tuple[Optional[str], Dict[str, Any]]:
 
     if SEND_TO_USER_RE.search(t):
         m = SEND_TO_USER_RE.search(t)
-        target = ""
-        if m:
-            target = (m.group(1) or m.group(2) or m.group(3) or "").strip()
+        target = (m.group(1) or m.group(2) or m.group(3) or "").strip() if m else ""
         msg_m = re.search(r"(?:بگو|بفرست|بگو\s*که)\s*[:：]?\s*(.+)$", t, re.I | re.S)
         payload = (msg_m.group(1).strip() if msg_m else "")[:500]
         return "send_to_user", {"target": target, "payload": payload, "raw": t}
@@ -157,7 +174,7 @@ def detect_capability_intent(text: str) -> Tuple[Optional[str], Dict[str, Any]]:
 
 
 def reply_online_notify(target: str = "") -> str:
-    who = f"«{target}»" if target else "کسی"
+    who = f"«{_esc(target)}»" if target else "کسی"
     return (
         f"متأسفم، تلگرام به ربات‌ها وضعیت آنلاین/آفلاین کاربران را نمی‌دهد؛ "
         f"بنابراین نمی‌تونم بفهمم {who} کی آنلاین می‌شه.\n\n"
@@ -168,12 +185,12 @@ def reply_online_notify(target: str = "") -> str:
 
 
 def reply_send_to_user(target: str = "", payload: str = "", *, in_group: bool = True) -> str:
-    who = target or "اون کاربر"
+    who = _esc(target) if target else "اون کاربر"
     if in_group:
         return (
             f"من نمی‌تونم پیام خصوصی به {who} بفرستم مگر اینکه خودش قبلاً ربات رو در پیوی استارت کرده باشه.\n\n"
             "✅ توی <b>همین گروه</b> می‌تونم:\n"
-            f"• پیامت رو اینجا بنویسم و اگر ممکن باشه منشن کنم.\n"
+            "• پیامت رو اینجا بنویسم و اگر ممکن باشه منشن کنم.\n"
             "• یا وقتی اون نفر پیام داد، پیامت رو براش تحویل بدم.\n\n"
             "اگر می‌خوای الان توی گروه گفته بشه، بگو «همین الان توی گروه بگو: ...»\n"
             "اگر می‌خوای وقتی پیام داد برسونم، بگو «هر وقت [اسم] پیام داد بگو ...»"
@@ -193,8 +210,7 @@ def reply_personal_info() -> str:
 
 
 def reply_fun_roleplay_hint() -> str:
-    """راهنمای کوتاه؛ پاسخ اصلی را AI با لحن فان می‌دهد."""
-    return ""  # خالی = بگذار AI جواب دهد، فقط پرامپت تقویت می‌شود
+    return ""
 
 
 def add_pending_message(
@@ -205,77 +221,152 @@ def add_pending_message(
     from_user_id: int,
     from_name: str,
 ) -> str:
-    """ذخیره پیام معلق برای وقتی کاربر هدف در گروه پیام بدهد."""
-    _clean_pending()
+    """ذخیره پیام معلق (در SQLite و در صورت نبود، RAM) برای تحویل در پیام بعدی کاربر هدف."""
     target_n = _norm_name(target)
-    if not target_n or not payload:
+    clean_payload = (payload or "").strip()[:500]
+    clean_target = (target or "").strip()[:60]
+    clean_from = (from_name or "شما").strip()[:40]
+    now = time.time()
+
+    if not target_n or not clean_payload:
         return (
             "برای ثبت پیام معلق، اسم طرف و متن پیام را مشخص کن.\n"
             "مثال: «ربات هر وقت علیرضا پیام داد بگو الس اوکی؟»"
         )
-    lst = _PENDING.setdefault(chat_id, [])
-    lst.append(
-        {
-            "target_norm": target_n,
-            "target_display": target.strip(),
-            "text": payload.strip()[:500],
-            "from_user_id": from_user_id,
-            "from_name": (from_name or "")[:40],
-            "created": time.time(),
-        }
-    )
-    if len(lst) > _PENDING_MAX_PER_CHAT:
-        _PENDING[chat_id] = lst[-_PENDING_MAX_PER_CHAT:]
+
+    saved_db = False
+    if _ensure_pending_table():
+        try:
+            from bot.database_core import get_db_connection
+            conn = get_db_connection()
+            try:
+                conn.execute("DELETE FROM group_pending_messages WHERE created_at < ?", (now - _PENDING_TTL,))
+                conn.execute(
+                    "INSERT INTO group_pending_messages(chat_id,target_norm,target_display,text,from_user_id,from_name,created_at) "
+                    "VALUES(?,?,?,?,?,?,?)",
+                    (int(chat_id), target_n, clean_target, clean_payload, int(from_user_id or 0), clean_from, now),
+                )
+                conn.execute(
+                    "DELETE FROM group_pending_messages WHERE chat_id=? AND id NOT IN "
+                    "(SELECT id FROM group_pending_messages WHERE chat_id=? ORDER BY id DESC LIMIT ?)",
+                    (int(chat_id), int(chat_id), _PENDING_MAX_PER_CHAT),
+                )
+                conn.commit()
+                saved_db = True
+            finally:
+                conn.close()
+        except Exception as exc:
+            logger.warning("pending DB insert failed: %s", exc)
+
+    if not saved_db:
+        _clean_pending_ram()
+        lst = _PENDING.setdefault(int(chat_id), [])
+        lst.append(
+            {
+                "target_norm": target_n,
+                "target_display": clean_target,
+                "text": clean_payload,
+                "from_user_id": int(from_user_id or 0),
+                "from_name": clean_from,
+                "created": now,
+            }
+        )
+        if len(lst) > _PENDING_MAX_PER_CHAT:
+            _PENDING[int(chat_id)] = lst[-_PENDING_MAX_PER_CHAT:]
+
     return (
         f"✅ ثبت شد.\n"
-        f"وقتی <b>{target.strip()}</b> توی این گروه پیام بده، می‌گم:\n"
-        f"«{payload.strip()[:200]}»\n\n"
-        f"<i>(حداکثر ۶ ساعت معتبر — از طرف {from_name or 'شما'})</i>"
+        f"وقتی <b>{_esc(clean_target)}</b> توی این گروه پیام بده، می‌گم:\n"
+        f"«{_esc(clean_payload[:200])}»\n\n"
+        f"<i>(حداکثر ۶ ساعت معتبر — از طرف {_esc(clean_from)})</i>"
     )
 
 
-def pop_pending_for_user(chat_id: int, user) -> list:
-    """اگر کاربری که الان پیام داده هدف پیام‌های معلق باشد، آن‌ها را برگردان و حذف کن."""
-    _clean_pending()
-    items = _PENDING.get(chat_id) or []
-    if not items or not user:
-        return []
-
-    names = set()
+def _match_user_names(user) -> set[str]:
+    names: set[str] = set()
     for attr in ("first_name", "last_name", "username", "full_name"):
         v = getattr(user, attr, None) or ""
         if v:
             names.add(_norm_name(v))
-    # ترکیب نام
     fn = (getattr(user, "first_name", None) or "").strip()
     ln = (getattr(user, "last_name", None) or "").strip()
     if fn and ln:
         names.add(_norm_name(f"{fn} {ln}"))
+    return names
 
-    matched = []
+
+def _is_target_match(target_norm: str, names: set[str]) -> bool:
+    if not target_norm:
+        return False
+    for n in names:
+        if not n:
+            continue
+        if target_norm == n or target_norm in n or n in target_norm:
+            return True
+        if len(target_norm) >= 3 and (n.startswith(target_norm) or target_norm.startswith(n)):
+            return True
+    return False
+
+
+def pop_pending_for_user(chat_id: int, user) -> list:
+    """اگر کاربری که الان پیام داده هدف پیام‌های معلق باشد، آن‌ها را برگردان و حذف کن."""
+    if not user:
+        return []
+    names = _match_user_names(user)
+    if not names:
+        return []
+
+    matched: list[dict] = []
+    now = time.time()
+
+    if _ensure_pending_table():
+        try:
+            from bot.database_core import get_db_connection
+            conn = get_db_connection()
+            try:
+                conn.execute("DELETE FROM group_pending_messages WHERE created_at < ?", (now - _PENDING_TTL,))
+                rows = conn.execute(
+                    "SELECT id, target_norm, target_display, text, from_user_id, from_name, created_at "
+                    "FROM group_pending_messages WHERE chat_id=? ORDER BY id ASC",
+                    (int(chat_id),),
+                ).fetchall()
+                hit_ids = []
+                for rid, tn, td, txt, fuid, fname, ts in rows:
+                    if _is_target_match(tn, names):
+                        hit_ids.append(rid)
+                        matched.append(
+                            {
+                                "target_norm": tn,
+                                "target_display": td,
+                                "text": txt,
+                                "from_user_id": fuid,
+                                "from_name": fname,
+                                "created": ts,
+                            }
+                        )
+                if hit_ids:
+                    placeholders = ",".join("?" for _ in hit_ids)
+                    conn.execute(f"DELETE FROM group_pending_messages WHERE id IN ({placeholders})", hit_ids)
+                conn.commit()
+            finally:
+                conn.close()
+            if matched:
+                return matched
+        except Exception as exc:
+            logger.warning("pending DB pop failed: %s", exc)
+
+    _clean_pending_ram()
+    items = _PENDING.get(int(chat_id)) or []
     remain = []
     for p in items:
-        tn = p.get("target_norm") or ""
-        hit = False
-        for n in names:
-            if not n:
-                continue
-            if tn == n or tn in n or n in tn:
-                hit = True
-                break
-            # تطبیق جزئی برای اسم‌های کوتاه
-            if len(tn) >= 3 and (tn in n or n.startswith(tn) or tn.startswith(n)):
-                hit = True
-                break
-        if hit:
+        if _is_target_match(p.get("target_norm") or "", names):
             matched.append(p)
         else:
             remain.append(p)
-
     if remain:
-        _PENDING[chat_id] = remain
+        _PENDING[int(chat_id)] = remain
     else:
-        _PENDING.pop(chat_id, None)
+        _PENDING.pop(int(chat_id), None)
     return matched
 
 
@@ -284,13 +375,13 @@ def format_pending_delivery(pending_list: list) -> str:
         return ""
     lines = []
     for p in pending_list:
-        who = p.get("from_name") or "یکی"
-        lines.append(f"📩 پیام از <b>{who}</b>:\n{p.get('text', '')}")
+        who = _esc(p.get("from_name") or "یکی")
+        txt = _esc(p.get("text", ""))
+        lines.append(f"📩 پیام از <b>{who}</b>:\n{txt}")
     return "\n\n".join(lines)
 
 
 def build_capability_ai_hint(intent: str, meta: dict) -> str:
-    """پسوند پرامپت برای AI تا جواب دقیق و مفید بدهد."""
     if intent == "online_notify":
         return (
             "\n\n[واقعیت فنی] تلگرام به ربات وضعیت آنلاین/آفلاین نمی‌دهد. "

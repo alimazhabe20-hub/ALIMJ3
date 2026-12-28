@@ -1,12 +1,31 @@
 from .fast_path import run_fast_path, detect_fast_intent
-from .group_memory import add_turn, get_context, clear_chat
-from .metrics import mark, snapshot, Timer
-from .intent import detect_intent
+from .group_memory import (
+    add_turn,
+    get_context,
+    clear_chat,
+    memory_stats,
+    get_summary,
+    set_summary,
+    summarize_group,
+)
+from .metrics import mark, snapshot, reset, Timer
+from .intent import (
+    detect_intent,
+    extract_entities,
+    is_addressed_to_bot,
+    normalize_fa,
+)
 from .group_ui import (
     card,
+    esc,
+    b,
+    i,
+    code,
+    attr_line,
     price_card,
     weather_card,
     shop_card,
+    shop_searching,
     shop_fallback,
     shop_links,
     group_help_text,
@@ -24,6 +43,7 @@ from .group_ui import (
     summary_card,
     error_card,
     ai_header,
+    streaming_placeholder,
 )
 
 __all__ = [
@@ -32,14 +52,28 @@ __all__ = [
     "add_turn",
     "get_context",
     "clear_chat",
+    "memory_stats",
+    "get_summary",
+    "set_summary",
+    "summarize_group",
     "mark",
     "snapshot",
+    "reset",
     "Timer",
     "detect_intent",
+    "extract_entities",
+    "is_addressed_to_bot",
+    "normalize_fa",
     "card",
+    "esc",
+    "b",
+    "i",
+    "code",
+    "attr_line",
     "price_card",
     "weather_card",
     "shop_card",
+    "shop_searching",
     "shop_fallback",
     "shop_links",
     "group_help_text",
@@ -57,4 +91,5 @@ __all__ = [
     "summary_card",
     "error_card",
     "ai_header",
+    "streaming_placeholder",
 ]

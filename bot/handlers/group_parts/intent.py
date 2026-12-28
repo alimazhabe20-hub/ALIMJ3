@@ -1,11 +1,24 @@
-"""تشخیص هوشمند نیت — بدون حذف قابلیت‌ها."""
+"""تشخیص هوشمند نیت — منبع واحد حقیقت برای الگوهای فارسی و نرمال‌سازی متن."""
 from __future__ import annotations
 
 import re
-from typing import Optional, Tuple, Dict, Any
+from typing import Any, Dict, Tuple
+
+FA_DIGITS_TABLE = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
 
 
-# پاک کردن حافظه: «پاک کردن حافظه»، «حذف حافظه ربات»، «حافظه رو پاک کن»، «ریست حافظه»، «همه چی رو فراموش کن»
+def normalize_fa(text: str | None) -> str:
+    """نرمال‌سازی استاندارد متن فارسی: حروف عربی، نیم‌فاصله، فاصله‌های اضافه."""
+    t = str(text or "").strip()
+    if not t:
+        return ""
+    t = t.replace("ي", "ی").replace("ك", "ک").replace("\u200c", " ")
+    t = re.sub(r"\s+", " ", t).strip()
+    return t
+
+
+# ─── الگوهای مشترک (قابل استفاده مجدد در fast_path.py) ─────────────
+
 CLEAR_MEMORY_RE = re.compile(
     r"(?:پاک\s*(?:کردن|کن)\s*(?:ی\s*)?حافظه|حذف\s*(?:کردن\s*)?حافظه|ریست\s*حافظه|"
     r"حافظه\s*(?:ات|ت|ی\s*ربات|ربات|گروه)?\s*(?:را|رو|و)?\s*(?:پاک|حذف|ریست)|"
@@ -13,24 +26,48 @@ CLEAR_MEMORY_RE = re.compile(
     re.I,
 )
 
-# روشن/خاموش کردن هوش مصنوعی گروه با متن (فقط ادمین)
-TOGGLE_AI_RE = re.compile(r"^\s*(?:ربات\s*)?(خاموش|روشن|غیرفعال|فعال)\s*(?:شو|کن|باش)?\s*[.!؟?]*\s*$", re.I)
+TOGGLE_AI_RE = re.compile(
+    r"^\s*(?:ربات\s*)?(خاموش|روشن|غیرفعال|فعال)\s*(?:شو|کن|باش)?\s*[.!؟?]*\s*$",
+    re.I,
+)
 
-# درخواست‌های مبهم که بدون موضوع معنا ندارند
-VAGUE_RE = re.compile(r"^\s*(?:تحلیل(?:\s*کن|ش\s*کن|\s*کامل(?:[\u200c\s]*تر)?)?|توضیح(?:\s*بده)?|بررسی\s*کن|نظرت\s*چیه|کامل[\u200c\s]*تر|بیشتر)\s*[.!؟?]*\s*$", re.I)
+VAGUE_RE = re.compile(
+    r"^\s*(?:تحلیل(?:\s*کن|\s*ش\s*کن|\s*کامل(?:[\u200c\s]*تر)?)?|توضیح(?:\s*بده)?|بررسی\s*کن|نظرت\s*چیه|کامل[\u200c\s]*تر|بیشتر)\s*[.!؟?]*\s*$",
+    re.I,
+)
+
+SHOP_PRODUCT_RE = re.compile(
+    r"(?:باتری|باطری|شارژر|گوشی|موبایل|تبلت|لپ\s*تاپ|هدفون|هندزفری|"
+    r"کفش|کتانی|بوت|نیم\s*بوت|صندل|کاپشن|پالتو|بارانی|"
+    r"سویشرت|هودی|ژاکت|لباس|پیراهن|تیشرت|تی\s*شرت|شلوار|جین|"
+    r"کت\s*و\s*شلوار|کت|مانتو|کیف|کوله|کیف\s*دستی|ساعت|عینک|"
+    r"عطر|ادکلن|لوازم\s*آرایش|اسپیکر|دوربین|کنسول|پلی\s*استیشن)",
+    re.I,
+)
+
+SHOP_PURCHASE_CUE_RE = re.compile(
+    r"(?:می\s*خوام|می\s*خواهم|می\s*خوامش|می\s*خواهمش|"
+    r"قصد\s*خرید|برای\s*خرید|بخرم|بخر|سفارش\s*بده|"
+    r"پیدا\s*کن|برام\s*پیدا|برام\s*بخر|دنبال(?:\s*(?:ش|یه|یک))?|"
+    r"بگرد|جستجو|سرچ|لینک(?:ش)?\s*(?:بده|بفرست)|قیمت(?:\s*(?:ش|این|اون))?|"
+    r"زیر\s*[0-9۰-۹]|تا\s*[0-9۰-۹])",
+    re.I,
+)
 
 
 def _clean(text: str) -> str:
-    t = (text or "").strip()
-    # نرمال‌سازی نیم‌فاصله برای تطبیق «کامل‌تر» و مشابه
-    t = t.replace("‌", " ").replace("‌", " ")
-    t = re.sub(r"\s+", " ", t).strip()
+    t = normalize_fa(text)
     t = re.sub(r"^(?:ربات|هوشمند|!)\s*", "", t, flags=re.I).strip()
     t = re.sub(r"^/(?:ask|ai)(?:@\w+)?\s*", "", t, flags=re.I).strip()
-    return t or (text or "").strip()
+    return t or normalize_fa(text)
 
 
-def detect_intent(text: str, *, has_reply_media: bool = False, is_reply_to_bot: bool = False) -> Tuple[str, str]:
+def detect_intent(
+    text: str,
+    *,
+    has_reply_media: bool = False,
+    is_reply_to_bot: bool = False,
+) -> Tuple[str, str]:
     """
     Returns (intent, cleaned_query)
 
@@ -41,7 +78,7 @@ def detect_intent(text: str, *, has_reply_media: bool = False, is_reply_to_bot: 
       online_notify, send_to_user, when_speaks, fun_roleplay, personal_info,
       ai
     """
-    t = (text or "").strip()
+    t = normalize_fa(text)
     if not t:
         return "help", ""
 
@@ -69,7 +106,7 @@ def detect_intent(text: str, *, has_reply_media: bool = False, is_reply_to_bot: 
     ):
         return "summary", cleaned
 
-    if cleaned in {"ربات", "هوشمند", "!", "bot", "help", "راهنما"} or re.fullmatch(r"ربات\s*", t):
+    if cleaned.lower() in {"ربات", "هوشمند", "!", "bot", "help", "راهنما"} or re.fullmatch(r"ربات\s*", t):
         return "help", cleaned
 
     # دانلود
@@ -82,7 +119,7 @@ def detect_intent(text: str, *, has_reply_media: bool = False, is_reply_to_bot: 
     if re.search(r"تحلیل\s*طلا|طلا\s*را?\s*تحلیل|analyze\s*gold", t, re.I):
         return "analyze_gold", cleaned
     if re.search(
-        r"تحلیل\s*(?:بیتکوین|بیت‌کوین|اتریوم|کریپتو|btc|eth)|(?:بیتکوین|btc)\s*را?\s*تحلیل",
+        r"تحلیل\s*(?:بیتکوین|بیت\s*کوین|اتریوم|کریپتو|btc|eth)|(?:بیتکوین|btc)\s*را?\s*تحلیل",
         t,
         re.I,
     ):
@@ -93,9 +130,9 @@ def detect_intent(text: str, *, has_reply_media: bool = False, is_reply_to_bot: 
         return "price_dollar", cleaned
     if re.search(r"قیمت\s*یورو|یورو\s*چند", t, re.I):
         return "price_euro", cleaned
-    if re.search(r"قیمت\s*طلا|طلای\s*۱۸|گرم\s*۱۸|طلا\s*چند", t, re.I):
+    if re.search(r"قیمت\s*طلا|طلای\s*[۱1][۸8]|گرم\s*[۱1][۸8]|طلا\s*چند", t, re.I):
         return "price_gold", cleaned
-    if re.search(r"(بیتکوین|بیت‌کوین|اتریوم|تتر|btc|eth|usdt)", low) and re.search(
+    if re.search(r"(بیتکوین|بیت\s*کوین|اتریوم|تتر|btc|eth|usdt)", low) and re.search(
         r"قیمت|چند|چقدر|نرخ", t, re.I
     ):
         return "crypto", cleaned
@@ -104,39 +141,12 @@ def detect_intent(text: str, *, has_reply_media: bool = False, is_reply_to_bot: 
     if re.search(r"هوا|آب\s*و\s*هوا|دما", t, re.I):
         return "weather", cleaned
 
-    # خرید — نام کالا + فعل/نشانه خرید باید قبل از AI تشخیص داده شود.
-    # «کاپشن مردانه میخوام» و «کاپشن زیر سه میلیون می‌خوام» درخواست خرید هستند، نه کپشن‌نویسی.
-    shop_product = re.search(
-        r"(?:باتری|باطری|شارژر|گوشی|موبایل|تبلت|لپ\s*تاپ|هدفون|هندزفری|"
-        r"کفش|کتانی|بوت|نیم\s*بوت|صندل|کاپشن|کاپشن|پالتو|بارانی|"
-        r"سویشرت|هودی|ژاکت|لباس|پیراهن|تیشرت|تی\s*شرت|شلوار|جین|"
-        r"کت\s*و\s*شلوار|کت|مانتو|کیف|کوله|کیف\s*دستی|ساعت|عینک|"
-        r"عطر|ادکلن|لوازم\s*آرایش|هدفون|اسپیکر|دوربین|کنسول|پلی\s*استیشن)",
-        t,
-        re.I,
-    )
-    shop_purchase_cue = re.search(
-        r"(?:می\s*خوام|می\s*خواهم|می\s*خوامش|می\s*خواهمش|"
-        r"قصد\s*خرید|برای\s*خرید|بخرم|بخر|سفارش\s*بده|"
-        r"پیدا\s*کن|برام\s*پیدا|برام\s*بخر|دنبال\s*(?:ش|یه|یک)?|"
-        r"لینک(?:ش)?\s*(?:بده|بفرست)|قیمت\s*(?:ش|این|اون)?)",
-        t,
-        re.I,
-    )
-    if re.search(r"آهنگ|ترانه|موسیقی|lyrics|اپدیت|آپدیت", t, re.I):
-        pass  # intentionally not shop
-    elif shop_product and shop_purchase_cue:
-        return "shop", cleaned
-    elif re.search(r"(?:برام\s*بخر|میخوام\s*بخرم|لینک(?:ش)?\s*بفرست)", t, re.I):
-        return "shop", cleaned
-    elif re.search(r"پیدا\s*کن", t, re.I) and re.search(
-        r"(?:باتری|باطری|شارژر|گوشی|ساعت|لپ\s*تاپ|هدفون|کفش|کاپشن|لباس)", t, re.I
-    ):
-        return "shop", cleaned
-    elif re.search(r"(?:باتری|باطری|شارژر|گوشی|ساعت|لپ\s*تاپ)", t, re.I) and re.search(
-        r"(?:بخر|قیمت|چند|میخوام|لینک)", t, re.I
-    ):
-        return "shop", cleaned
+    # خرید — منبع واحد با fast_path
+    if not re.search(r"آهنگ|ترانه|موسیقی|lyrics|اپدیت|آپدیت", t, re.I):
+        if SHOP_PRODUCT_RE.search(t) and SHOP_PURCHASE_CUE_RE.search(t):
+            return "shop", cleaned
+        if re.search(r"(?:برام\s*بخر|میخوام\s*بخرم|می\s*خوام\s*بخرم|لینک(?:ش)?\s*بفرست)", t, re.I):
+            return "shop", cleaned
 
     # vision: مدیا در reply یا اشاره صریح به عکس
     if has_reply_media and re.search(
@@ -162,10 +172,8 @@ def detect_intent(text: str, *, has_reply_media: bool = False, is_reply_to_bot: 
             re.I,
         ):
             return "followup", cleaned
-        # سؤال کوتاه هم followup است
         if cleaned.endswith("؟") or cleaned.endswith("?"):
             return "followup", cleaned
-        # دستور کوتاه ادامهٔ تحلیل/پاسخ قبلی
         if re.fullmatch(
             r"\s*(?:تحلیل(?:\s*کامل(?:\s*تر)?)?|کامل(?:\s*تر)?|بیشتر|ادامه|توضیح)\s*[.!؟?]*\s*",
             cleaned,
@@ -178,9 +186,9 @@ def detect_intent(text: str, *, has_reply_media: bool = False, is_reply_to_bot: 
 
 def extract_entities(text: str) -> Dict[str, Any]:
     """استخراج سبک موجودیت‌ها برای مسیرهای ابزار."""
-    t = text or ""
+    t = normalize_fa(text)
     out: Dict[str, Any] = {}
-    m = re.search(r"(?:هوای|آب[‌ ]?و[‌ ]?هوای|دمای)\s+([^\s?؟،,]+)", t)
+    m = re.search(r"(?:هوای|آب\s*و\s*هوای|دمای)\s+([^\s?؟،,]+)", t)
     if m:
         out["city"] = m.group(1).strip()
     m = re.search(r"(?:تا|زیر|حداکثر)\s*([\d۰-۹,،]+)\s*(?:هزار|میلیون)?\s*تومان", t)
@@ -194,11 +202,11 @@ def extract_entities(text: str) -> Dict[str, Any]:
 
 
 def is_addressed_to_bot(text: str, bot_username: str = "") -> bool:
-    t = text or ""
+    t = normalize_fa(text)
     if re.search(r"(?:^|\s)(?:ربات|هوشمند|دستیار)\b", t, re.I):
         return True
     if bot_username and f"@{bot_username.lower()}" in t.lower():
         return True
-    if t.strip().startswith("!") or t.strip().startswith("/ask") or t.strip().startswith("/ai"):
+    if t.startswith("!") or t.startswith("/ask") or t.startswith("/ai"):
         return True
     return False

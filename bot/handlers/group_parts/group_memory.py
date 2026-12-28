@@ -1,4 +1,4 @@
-"""حافظه هوشمند گروه — پایدار، کوتاه، مرتبط با UX تمیز."""
+"""حافظه هوشمند گروه — پایدار، کوتاه، مقاوم در برابر آلودگی زمینه."""
 from __future__ import annotations
 
 import re
@@ -10,9 +10,9 @@ from bot.logger import logger
 
 _MAX_TURNS = 60
 _CONTEXT_TURNS = 8
-_MAX_TURN_CHARS = 500          # ذخیره کوتاه‌تر = پرامپت تمیزتر
+_MAX_TURN_CHARS = 500
 _MAX_BOT_CHARS = 280
-_AUTO_SUMMARY_EVERY = 20      # هر ۲۰ نوبت یک خلاصه سبک
+_AUTO_SUMMARY_EVERY = 20
 
 
 def _ensure_tables() -> None:
@@ -64,17 +64,12 @@ _POLLUTION_MARKERS = (
 
 
 def _is_garbage_stt(text: str) -> bool:
-    """تشخیص خروجی بی‌معنی تبدیل گفتار به متن."""
     t = re.sub(r"\s+", " ", str(text or "")).strip()
     if not t:
         return True
-    # تکرار یک کلمه/عبارت (مثل: موسیقی بیشتر موسیقی بیشتر ...)
     words = t.split()
-    if len(words) >= 4:
-        uniq = set(words)
-        if len(uniq) <= max(2, len(words) // 4):
-            return True
-    # حروف لاتین بی‌معنی کوتاه مثل PYM JBZ غالب باشد
+    if len(words) >= 4 and len(set(words)) <= max(2, len(words) // 4):
+        return True
     latin = re.findall(r"[A-Za-z]{2,}", t)
     fa = re.findall(r"[\u0600-\u06FF]{2,}", t)
     if latin and not fa and len(t) < 40:
@@ -85,16 +80,13 @@ def _is_garbage_stt(text: str) -> bool:
 
 
 def _is_polluted(text: str) -> bool:
-    """متن‌هایی که خودشان شامل زمینه/پرامپت داخلی‌اند (حلقه بازگشتی)."""
     t = str(text or "")
     if any(m in t for m in _POLLUTION_MARKERS):
         return True
-    # پاسخ «نتیجه خرید پیدا نشد» که کل پرامپت را داخل گیومه تکرار کرده
     if t.lstrip().startswith("⚠️ برای «") and ("نتیجه قابل" in t or "دستیار:" in t or "کاربر:" in t):
         return True
     if _is_garbage_stt(t):
         return True
-    # پیام‌های خیلی بلند که پرامپت کامل را قورت داده‌اند
     if len(t) > 1200 and ("دستیار:" in t or "زمینه گروه" in t or t.count("http") >= 2):
         return True
     return False
@@ -102,7 +94,6 @@ def _is_polluted(text: str) -> bool:
 
 def _clean(text: str, limit: int = _MAX_TURN_CHARS) -> str:
     text = re.sub(r"\s+", " ", str(text or "")).strip()
-    # حذف هدر/فوتر UI از حافظه
     text = re.sub(r"🤖\s*روز زیبا[^\n]*", "", text)
     text = re.sub(r"─{3,}|━{3,}", " ", text)
     text = re.sub(r"💬\s*ریپلای[^\n]*", "", text)
@@ -129,9 +120,9 @@ def add_turn(
     content = _clean(text, limit)
     if not content:
         return
-    # پیام‌های صرفاً سیستمی/خطا / خرید شکست‌خورده را ذخیره نکن
     if role in {"bot", "assistant"} and any(
-        x in content for x in (
+        x in content
+        for x in (
             "در حال نوشتن", "دسترسی ندارم", "الان نتونستم", "⚠️",
             "نتیجهٔ قابل‌اعتماد", "نتیجه قابل‌اعتماد", "جستجوی خرید",
             "متن گفتار:", "PYM", "JBZ",
@@ -146,7 +137,8 @@ def add_turn(
         conn = get_db_connection()
         try:
             conn.execute(
-                "INSERT INTO group_ai_memory(chat_id,message_id,reply_to_message_id,user_id,speaker,role,content,created_at) VALUES(?,?,?,?,?,?,?,?)",
+                "INSERT INTO group_ai_memory(chat_id,message_id,reply_to_message_id,user_id,speaker,role,content,created_at) "
+                "VALUES(?,?,?,?,?,?,?,?)",
                 (
                     int(chat_id),
                     message_id,
@@ -164,7 +156,6 @@ def add_turn(
                 (int(chat_id), int(chat_id), _MAX_TURNS),
             )
             conn.commit()
-            # شمارش برای auto-summary سبک
             row = conn.execute(
                 "SELECT COUNT(*) FROM group_ai_memory WHERE chat_id=?",
                 (int(chat_id),),
@@ -182,7 +173,6 @@ def add_turn(
 
 
 def _maybe_local_summary(chat_id: int) -> None:
-    """خلاصه محلی بدون LLM — فقط از آخرین نوبت‌ها."""
     ctx = get_context(chat_id, max_turns=12, for_prompt=False)
     if not ctx or len(ctx) < 80:
         return
@@ -203,9 +193,10 @@ def get_context(
     max_turns: int = _CONTEXT_TURNS,
     for_prompt: bool = True,
 ) -> str:
-    """زمینه کوتاه و مرتب برای پرامپت یا نمایش."""
+    """زمینه کوتاه و مرتب؛ ابتدا پنجره بزرگ‌تر واکشی می‌شود تا ردیف‌های آلوده جای ردیف‌های مفید را نگیرند."""
     try:
         _ensure_tables()
+        fetch_limit = max(24, min(int(max_turns) * 3, _MAX_TURNS))
         conn = get_db_connection()
         try:
             row = conn.execute(
@@ -216,56 +207,47 @@ def get_context(
             rows = conn.execute(
                 "SELECT id,message_id,reply_to_message_id,user_id,speaker,role,content "
                 "FROM group_ai_memory WHERE chat_id=? ORDER BY id DESC LIMIT ?",
-                (int(chat_id), max(4, min(int(max_turns), 16))),
+                (int(chat_id), fetch_limit),
             ).fetchall()
         finally:
             conn.close()
 
-        rows = list(reversed(rows))
-        parts: list[str] = []
-
-        # ردیف‌های آلوده قدیمی را نادیده بگیر تا حلقه تکرار قطع شود
-        rows = [r for r in rows if not _is_polluted(r[6])]
+        # فیلتر آلودگی قبل از برش نهایی
+        rows = [r for r in reversed(rows) if not _is_polluted(r[6])]
         if _is_polluted(summary):
             summary = ""
 
-        if for_prompt and summary:
-            parts.append("خلاصه کوتاه گروه: " + summary[:500])
-
-        # اگر Reply به پیام خاصی شده، همان را برجسته کن
+        parts: list[str] = []
         if reply_to_message_id:
             target = next((r for r in rows if r[1] == reply_to_message_id), None)
             if target:
                 who = target[4] if target[5] == "user" else "دستیار"
                 parts.append(f"ریپلای به گفتهٔ {who}: {target[6][:220]}")
 
-        # اولویت: پیام‌های همان کاربر + ۲ نوبت عمومی آخر
-        same_user = []
-        others = []
-        for r in rows:
-            if user_id is not None and r[3] == user_id:
-                same_user.append(r)
-            else:
-                others.append(r)
-        ordered = (same_user[-4:] + others[-4:]) if user_id is not None else rows
-        # unique by id preserve order
+        if for_prompt and summary:
+            parts.append("خلاصه کوتاه گروه: " + summary[:500])
+
+        if user_id is not None:
+            same_user = [r for r in rows if r[3] == user_id][-4:]
+            others = [r for r in rows if r[3] != user_id][-4:]
+            ordered = same_user + others
+        else:
+            ordered = rows[-max_turns:]
+
         seen = set()
         final_rows = []
         for r in ordered:
-            if r[0] in seen:
-                continue
-            seen.add(r[0])
-            final_rows.append(r)
-        final_rows = final_rows[-max_turns:]
+            if r[0] not in seen:
+                seen.add(r[0])
+                final_rows.append(r)
+        final_rows = sorted(final_rows, key=lambda r: r[0])[-max_turns:]
 
-        for _id, _mid, _reply, uid, speaker, role, content in final_rows:
+        for _id, _mid, _reply, _uid, speaker, role, content in final_rows:
             who = speaker if role == "user" else "دستیار"
             parts.append(f"{who}: {content}")
 
         text = "\n".join(parts)
-        if for_prompt:
-            return text[-1800:]  # پرامپت سبک برای سرعت
-        return text[-3500:]
+        return text[-1800:] if for_prompt else text[-3500:]
     except Exception as exc:
         logger.warning("group memory get_context failed: %s", exc)
         return ""
