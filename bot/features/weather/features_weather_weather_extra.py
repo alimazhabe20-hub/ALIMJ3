@@ -399,16 +399,273 @@ async def weather_forecast(city: str, days: int = 7, start_day: int = 0) -> str:
         _cache_t[key] = now_ts
         return result
 
+    # ——— fallback MET Norway (قبل از wttr؛ کیفیت نزدیک Open-Meteo) ———
+    try:
+        met_headers = {
+            "User-Agent": "ALIMJBot/80.2 (telegram-bot; rooze-ziba; contact@local)",
+            "Accept": "application/json",
+        }
+        series = []
+        try:
+            r = await request_with_retry(
+                "GET",
+                "https://api.met.no/weatherapi/locationforecast/2.0/compact",
+                params={"lat": lat, "lon": lon},
+                headers=met_headers,
+            )
+            if r is not None and getattr(r, "status_code", 0) == 200:
+                series = ((r.json().get("properties") or {}).get("timeseries") or [])
+        except Exception as e:
+            logger.error(f"met.no httpx: {e}")
+        if not series:
+            try:
+                import requests as _req
+                r = _req.get(
+                    "https://api.met.no/weatherapi/locationforecast/2.0/compact",
+                    params={"lat": lat, "lon": lon},
+                    headers=met_headers,
+                    timeout=15,
+                )
+                if r.status_code == 200:
+                    series = ((r.json().get("properties") or {}).get("timeseries") or [])
+            except Exception as e:
+                logger.error(f"met.no requests: {e}")
+
+        if series:
+            # نگاشت نماد MET → فارسی (پایه، بدون پسوند day/night)
+            MET_BASE = {
+                "clearsky": "آفتابی ☀️", "fair": "عمدتاً صاف 🌤", "partlycloudy": "نیمه‌ابری ⛅",
+                "cloudy": "ابری ☁️", "fog": "مه 🌫",
+                "lightrain": "باران خفیف 🌦", "rain": "بارانی 🌧", "heavyrain": "باران شدید 🌧",
+                "lightrainshowers": "رگبار خفیف 🌦", "rainshowers": "رگبار 🌧",
+                "heavyrainshowers": "رگبار شدید ⛈",
+                "lightsnow": "برف خفیف ❄️", "snow": "برفی ❄️", "heavysnow": "برف سنگین ❄️",
+                "lightsnowshowers": "رگبار برف ❄️", "snowshowers": "رگبار برف ❄️",
+                "sleet": "باران‌برف 🌨", "sleetshowers": "رگبار باران‌برف 🌨",
+                "rainandthunder": "باران و رعدوبرق ⛈", "snowandthunder": "برف و رعدوبرق ⛈",
+                "rainshowersandthunder": "رگبار و رعدوبرق ⛈",
+                "lightrainandthunder": "باران خفیف و رعد ⛈",
+            }
+
+            def _met_sym(code: str) -> str:
+                base = (code or "").lower().split("_")[0]
+                return MET_BASE.get(base, base or "نامشخص")
+
+            # تجمیع بر اساس روز تقویمی تهران (UTC+3:30)
+            from datetime import timezone, timedelta
+            tehran_tz = timezone(timedelta(hours=3, minutes=30))
+            by_day: dict[str, dict] = {}
+            for item in series:
+                try:
+                    t_raw = item.get("time") or ""
+                    dt_utc = datetime.fromisoformat(t_raw.replace("Z", "+00:00"))
+                    local = dt_utc.astimezone(tehran_tz)
+                    day_key = local.strftime("%Y-%m-%d")
+                    details = (((item.get("data") or {}).get("instant") or {}).get("details") or {})
+                    temp = details.get("air_temperature")
+                    hum = details.get("relative_humidity")
+                    wind_s = details.get("wind_speed")
+                    precip = 0.0
+                    symbol = ""
+                    data_block = item.get("data") or {}
+                    for k in ("next_1_hours", "next_6_hours", "next_12_hours"):
+                        block = data_block.get(k) or {}
+                        if not symbol:
+                            symbol = ((block.get("summary") or {}).get("symbol_code") or "")
+                        amt = (block.get("details") or {}).get("precipitation_amount")
+                        if amt is not None and k == "next_1_hours":
+                            try:
+                                precip += float(amt)
+                            except (TypeError, ValueError):
+                                pass
+                    bucket = by_day.setdefault(
+                        day_key,
+                        {"temps": [], "hums": [], "winds": [], "precip": 0.0, "symbols": [], "hours": []},
+                    )
+                    if temp is not None:
+                        bucket["temps"].append(float(temp))
+                    if hum is not None:
+                        bucket["hums"].append(float(hum))
+                    if wind_s is not None:
+                        bucket["winds"].append(float(wind_s))
+                    bucket["precip"] += precip
+                    if symbol:
+                        bucket["symbols"].append(symbol)
+                    bucket["hours"].append(local.hour)
+                except Exception:
+                    continue
+
+            day_keys = sorted(by_day.keys())
+            if day_keys:
+                # وضعیت فعلی = اولین نقطه سری
+                now0 = series[0]
+                d0 = (((now0.get("data") or {}).get("instant") or {}).get("details") or {})
+                cur_temp = d0.get("air_temperature", "?")
+                cur_hum = d0.get("relative_humidity", "?")
+                cur_wind = d0.get("wind_speed", "?")
+                cur_sym = ""
+                for k in ("next_1_hours", "next_6_hours", "next_12_hours"):
+                    s = ((((now0.get("data") or {}).get(k) or {}).get("summary") or {}).get("symbol_code") or "")
+                    if s:
+                        cur_sym = s
+                        break
+                cur_desc = _met_sym(cur_sym)
+
+                # توصیه بر اساس امروز
+                first_day = by_day[day_keys[0]]
+                t0_max = max(first_day["temps"]) if first_day["temps"] else None
+                t0_min = min(first_day["temps"]) if first_day["temps"] else None
+                p0 = first_day.get("precip", 0.0)
+                w0 = max(first_day["winds"]) if first_day["winds"] else cur_wind
+                # کد تقریبی برای _smart_tips: بارانی → 61
+                tip_code = 61 if any(
+                    "rain" in (s or "").lower() or "sleet" in (s or "").lower()
+                    for s in first_day.get("symbols") or []
+                ) else 0
+                tips = _smart_tips(cur_temp, t0_max, t0_min, 40 if tip_code else 0, p0, 0, w0, tip_code)
+
+                lines = [
+                    f"🌤 **پیش‌بینی هوای {city}**",
+                    f"📅 بازه: {days} روز" + (f" (از روز {start_day + 1})" if start_day else ""),
+                    "",
+                    f"📍 **الان:** {pn(cur_temp)}°C  ·  {cur_desc}",
+                ]
+                hum_wind = f"💧 رطوبت: {pn(cur_hum)}%"
+                if cur_wind not in (None, "?", ""):
+                    # met.no باد را m/s می‌دهد → km/h
+                    try:
+                        wind_kmh = float(cur_wind) * 3.6
+                        hum_wind += f"  |  💨 باد: {pn(f'{wind_kmh:.1f}')} km/h"
+                    except (TypeError, ValueError):
+                        hum_wind += f"  |  💨 باد: {pn(cur_wind)} m/s"
+                lines.append(hum_wind)
+                lines.append("")
+                lines.append("💡 **توصیه هوشمند**")
+                for tip in tips:
+                    lines.append(f"• {tip}")
+                lines.append("━━━━━━━━━━━━━━━━━━━━")
+
+                day_names = ["امروز", "فردا", "پس‌فردا", "روز ۴", "روز ۵", "روز ۶", "روز ۷"]
+                selected = day_keys[start_day:start_day + days]
+                all_maxs, all_mins, all_rain = [], [], []
+                for idx, dk in enumerate(selected):
+                    bucket = by_day[dk]
+                    temps = bucket["temps"]
+                    if not temps:
+                        continue
+                    mx, mn = max(temps), min(temps)
+                    all_maxs.append(mx)
+                    all_mins.append(mn)
+                    pr = bucket.get("precip", 0.0)
+                    all_rain.append(pr)
+                    # پرتکرارترین نماد روز
+                    syms = bucket.get("symbols") or []
+                    sym = max(set(syms), key=syms.count) if syms else ""
+                    desc = _met_sym(sym)
+                    wd = ""
+                    try:
+                        dt = datetime.strptime(dk, "%Y-%m-%d")
+                        wd = weekday_fa.get(dt.weekday(), "")
+                    except Exception:
+                        pass
+                    global_i = start_day + idx
+                    label = day_names[global_i] if global_i < len(day_names) else f"روز {global_i + 1}"
+                    if wd:
+                        label = f"{label} · {wd}"
+                    d_short = dk[5:]
+                    lines.append(f"**{label}** ({pn(d_short)})")
+                    lines.append(f"  🌡 {pn(f'{mn:.1f}')}° ~ {pn(f'{mx:.1f}')}°  ·  {desc}")
+                    extra = []
+                    if pr and pr > 0.05:
+                        extra.append(f"بارش {pn(f'{pr:.1f}')}mm")
+                    winds = bucket.get("winds") or []
+                    if winds:
+                        try:
+                            wmax = max(winds) * 3.6
+                            if wmax >= 10:
+                                extra.append(f"باد {pn(f'{wmax:.1f}')} km/h")
+                        except Exception:
+                            pass
+                    if extra:
+                        lines.append("  " + " · ".join(extra))
+                    lines.append("")
+
+                if all_maxs and all_mins:
+                    lines.append("📊 **خلاصه هفته**")
+                    lines.append(
+                        f"گرم‌ترین: {pn(f'{max(all_maxs):.0f}')}°  ·  "
+                        f"سردترین: {pn(f'{min(all_mins):.0f}')}°"
+                    )
+                    total_rain = sum(all_rain)
+                    if total_rain > 0.05:
+                        lines.append(f"مجموع بارش پیش‌بینی‌شده: {pn(f'{total_rain:.1f}')} mm")
+                    else:
+                        lines.append("بارش قابل‌توجهی در این بازه پیش‌بینی نشده.")
+
+                result = "\n".join(lines).rstrip()
+                _cache[key] = result
+                _cache_t[key] = now_ts
+                return result
+    except Exception as e:
+        logger.error(f"met.no forecast fallback {city}: {e}")
 
     # ——— fallback wttr (حداکثر ۳ روز دارد) + ترجمه ———
     # توجه: پارامتر تابع `days` عدد روز است؛ لیست روزهای wttr را با نام دیگری نگه می‌داریم
     # تا خطای int + list رخ ندهد.
     EN2FA = {
-        "Sunny": "آفتابی ☀️", "Clear": "صاف ☀️", "Partly cloudy": "نیمه‌ابری ⛅",
-        "Cloudy": "ابری ☁️", "Overcast": "ابری کامل ☁️", "Mist": "مه 🌫",
-        "Patchy rain possible": "احتمال باران 🌦", "Rain": "بارانی 🌧",
-        "Thundery outbreaks possible": "رعدوبرق ⛈", "Snow": "برفی ❄️",
+        "Sunny": "آفتابی ☀️",
+        "Clear": "صاف ☀️",
+        "Partly cloudy": "نیمه‌ابری ⛅",
+        "Cloudy": "ابری ☁️",
+        "Overcast": "ابری کامل ☁️",
+        "Mist": "مه 🌫",
+        "Fog": "مه غلیظ 🌫",
+        "Patchy rain possible": "احتمال باران 🌦",
+        "Patchy rain nearby": "باران پراکنده در نزدیکی 🌦",
+        "Light rain shower": "رگبار خفیف 🌦",
+        "Light rain": "باران خفیف 🌧",
+        "Moderate rain": "باران متوسط 🌧",
+        "Heavy rain": "باران شدید 🌧",
+        "Rain": "بارانی 🌧",
+        "Light drizzle": "نم‌نم باران 🌦",
+        "Drizzle": "باران ریز 🌦",
+        "Thundery outbreaks possible": "احتمال رعدوبرق ⛈",
+        "Thundery outbreaks in nearby": "رعدوبرق در نزدیکی ⛈",
+        "Moderate or heavy rain with thunder": "باران و رعدوبرق ⛈",
+        "Patchy light rain with thunder": "باران خفیف با رعدوبرق ⛈",
+        "Snow": "برفی ❄️",
+        "Light snow": "برف خفیف ❄️",
+        "Moderate snow": "برف متوسط ❄️",
+        "Heavy snow": "برف سنگین ❄️",
+        "Blizzard": "کولاک ❄️",
+        "Ice pellets": "تگرگ ریز 🌨",
+        "Light sleet": "باران یخ‌زده خفیف 🌨",
+        "Moderate or heavy sleet": "باران یخ‌زده 🌨",
+        "Freezing fog": "مه یخی 🌫",
+        "Patchy light drizzle": "نم‌نم پراکنده 🌦",
+        "Cloudy / Overcast": "ابری ☁️",
     }
+
+    def _tr_weather(text: str) -> str:
+        raw = (text or "").strip()
+        if not raw:
+            return ""
+        if raw in EN2FA:
+            return EN2FA[raw]
+        low = raw.lower()
+        for en, fa in EN2FA.items():
+            if en.lower() == low:
+                return fa
+        # تطبیق جزئی برای عبارات مشابه wttr
+        for en, fa in EN2FA.items():
+            if en.lower() in low or low in en.lower():
+                return fa
+        return raw
+
+    # LTR isolate تا در چیدمان RTL تلگرام، عدد و °C جابه‌جا نشوند
+    def _ltr(s: str) -> str:
+        return f"\u2066{s}\u2069"
+
     try:
         r = await request_with_retry("GET", f"https://wttr.in/{city}?format=j1&lang=fa")
         if r is None or getattr(r, "status_code", 0) != 200:
@@ -422,15 +679,17 @@ async def weather_forecast(city: str, days: int = 7, start_day: int = 0) -> str:
                 cur_desc = desc0[0].get("value") or (cur.get("weatherDesc") or [{}])[0].get("value", "")
             else:
                 cur_desc = (cur.get("weatherDesc") or [{}])[0].get("value", "")
-            cur_desc = EN2FA.get(cur_desc, cur_desc or "")
+            cur_desc = _tr_weather(cur_desc)
             title_suffix = ""
             if len(weather_days) >= 3 and start_day == 0 and days >= 3:
                 title_suffix = " (چندروزه)"
+            temp_now = pn(cur.get("temp_C", "?"))
+            hum_now = pn(cur.get("humidity", "?"))
             lines = [
                 f"🌤 پیش‌بینی هوای {city}{title_suffix}",
                 "",
-                f"📍 الان: {pn(cur.get('temp_C', '?'))}°C — {cur_desc}",
-                f"💧 رطوبت: {pn(cur.get('humidity', '?'))}%",
+                f"📍 الان: {_ltr(f'{temp_now}°C')} — {cur_desc}",
+                f"💧 رطوبت: {_ltr(f'{hum_now}%')}",
                 "━━━━━━━━━━━━━━━━━━━━",
             ]
             names = ["امروز", "فردا", "پس‌فردا", "روز ۴", "روز ۵", "روز ۶", "روز ۷"]
@@ -452,9 +711,11 @@ async def weather_forecast(city: str, days: int = 7, start_day: int = 0) -> str:
                         desc = (slot.get("weatherDesc") or [{}])[0].get("value", "")
                 except Exception:
                     pass
-                desc = EN2FA.get(desc, desc or "")
+                desc = _tr_weather(desc)
                 name = names[i] if i < len(names) else f"روز {i + 1}"
-                lines.append(f"• {name}: {pn(mn)}° ~ {pn(mx)}°  {desc}")
+                # نمایش کمینه تا بیشینه با isolate برای جلوگیری از به‌هم‌ریختگی RTL
+                range_s = _ltr(f"{pn(mn)}° ~ {pn(mx)}°")
+                lines.append(f"• {name}: {range_s}  {desc}")
             result = "\n".join(lines)
             _cache[key] = result
             _cache_t[key] = now_ts
