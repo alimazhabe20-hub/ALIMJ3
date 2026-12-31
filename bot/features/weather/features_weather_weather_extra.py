@@ -401,6 +401,8 @@ async def weather_forecast(city: str, days: int = 7, start_day: int = 0) -> str:
 
 
     # ——— fallback wttr (حداکثر ۳ روز دارد) + ترجمه ———
+    # توجه: پارامتر تابع `days` عدد روز است؛ لیست روزهای wttr را با نام دیگری نگه می‌داریم
+    # تا خطای int + list رخ ندهد.
     EN2FA = {
         "Sunny": "آفتابی ☀️", "Clear": "صاف ☀️", "Partly cloudy": "نیمه‌ابری ⛅",
         "Cloudy": "ابری ☁️", "Overcast": "ابری کامل ☁️", "Mist": "مه 🌫",
@@ -408,49 +410,59 @@ async def weather_forecast(city: str, days: int = 7, start_day: int = 0) -> str:
         "Thundery outbreaks possible": "رعدوبرق ⛈", "Snow": "برفی ❄️",
     }
     try:
-        async with pooled_async_client() as client:
-            r = await request_with_retry("GET", f"https://wttr.in/{city}?format=j1&lang=fa")
-            if r.status_code != 200:
-                r = await request_with_retry("GET", f"https://wttr.in/{city}?format=j1")
-            if r.status_code == 200:
-                j = r.json()
-                cur = j["current_condition"][0]
-                days = j.get("weather", [])[:7]
-                desc0 = cur.get("lang_fa", [{}])
-                if isinstance(desc0, list) and desc0:
-                    cur_desc = desc0[0].get("value") or cur.get("weatherDesc", [{}])[0].get("value", "")
-                else:
-                    cur_desc = cur.get("weatherDesc", [{}])[0].get("value", "")
-                cur_desc = EN2FA.get(cur_desc, cur_desc)
-                lines = [
-                    f"🌤 پیش‌بینی هوای {city}" + (" (۷ روزه)" if days == 7 and start_day == 0 else ""),
-                    "",
-                    f"📍 الان: {pn(cur.get('temp_C','?'))}°C — {cur_desc}",
-                    f"💧 رطوبت: {pn(cur.get('humidity','?'))}%",
-                    "━━━━━━━━━━━━━━━━━━━━",
-                ]
-                names = ["امروز", "فردا", "پس‌فردا", "روز ۴", "روز ۵", "روز ۶", "روز ۷"]
-                selected_days = days[start_day:start_day + days] if isinstance(days, list) else []
-                for i, d in enumerate(selected_days, start_day):
-                    mx, mn = d.get("maxtempC", "?"), d.get("mintempC", "?")
-                    desc = ""
-                    try:
-                        if d.get("hourly") and d["hourly"][0].get("lang_fa"):
-                            desc = d["hourly"][4 if len(d["hourly"])>4 else 0]["lang_fa"][0]["value"]
-                        else:
-                            desc = d["hourly"][4 if len(d["hourly"])>4 else 0]["weatherDesc"][0]["value"]
-                    except Exception:
-                        pass
-                    desc = EN2FA.get(desc, desc)
-                    lines.append(f"• {names[i]}: {pn(mn)}° ~ {pn(mx)}°  {desc}")
-                result = "\n".join(lines)
-                _cache[key] = result
-                _cache_t[key] = now
-                
-        _lines = [x for x in result.split(chr(10)) if x is not None]
-        _title = _lines[0] if _lines else '🌤'
-        _body = chr(10).join(_lines[1:]).strip() if len(_lines) > 1 else result
-        return _qs(_title.replace('**','').strip(), _body or result)
+        r = await request_with_retry("GET", f"https://wttr.in/{city}?format=j1&lang=fa")
+        if r is None or getattr(r, "status_code", 0) != 200:
+            r = await request_with_retry("GET", f"https://wttr.in/{city}?format=j1")
+        if r is not None and getattr(r, "status_code", 0) == 200:
+            j = r.json()
+            cur = (j.get("current_condition") or [{}])[0]
+            weather_days = (j.get("weather") or [])[:7]
+            desc0 = cur.get("lang_fa", [{}])
+            if isinstance(desc0, list) and desc0:
+                cur_desc = desc0[0].get("value") or (cur.get("weatherDesc") or [{}])[0].get("value", "")
+            else:
+                cur_desc = (cur.get("weatherDesc") or [{}])[0].get("value", "")
+            cur_desc = EN2FA.get(cur_desc, cur_desc or "")
+            title_suffix = ""
+            if len(weather_days) >= 3 and start_day == 0 and days >= 3:
+                title_suffix = " (چندروزه)"
+            lines = [
+                f"🌤 پیش‌بینی هوای {city}{title_suffix}",
+                "",
+                f"📍 الان: {pn(cur.get('temp_C', '?'))}°C — {cur_desc}",
+                f"💧 رطوبت: {pn(cur.get('humidity', '?'))}%",
+                "━━━━━━━━━━━━━━━━━━━━",
+            ]
+            names = ["امروز", "فردا", "پس‌فردا", "روز ۴", "روز ۵", "روز ۶", "روز ۷"]
+            # days اینجا همان پارامتر عددی تابع است (تعداد روز درخواستی)
+            end = start_day + days
+            selected_days = weather_days[start_day:end] if isinstance(weather_days, list) else []
+            for i, d in enumerate(selected_days, start_day):
+                if not isinstance(d, dict):
+                    continue
+                mx, mn = d.get("maxtempC", "?"), d.get("mintempC", "?")
+                desc = ""
+                try:
+                    hourly = d.get("hourly") or []
+                    idx = 4 if len(hourly) > 4 else 0
+                    slot = hourly[idx] if hourly else {}
+                    if slot.get("lang_fa"):
+                        desc = (slot["lang_fa"] or [{}])[0].get("value", "")
+                    else:
+                        desc = (slot.get("weatherDesc") or [{}])[0].get("value", "")
+                except Exception:
+                    pass
+                desc = EN2FA.get(desc, desc or "")
+                name = names[i] if i < len(names) else f"روز {i + 1}"
+                lines.append(f"• {name}: {pn(mn)}° ~ {pn(mx)}°  {desc}")
+            result = "\n".join(lines)
+            _cache[key] = result
+            _cache_t[key] = now_ts
+
+            _lines = [x for x in result.split("\n") if x is not None]
+            _title = _lines[0] if _lines else "🌤"
+            _body = "\n".join(_lines[1:]).strip() if len(_lines) > 1 else result
+            return _qs(_title.replace("**", "").strip(), _body or result)
 
     except Exception as e:
         logger.error(f"wttr fallback {city}: {e}")
