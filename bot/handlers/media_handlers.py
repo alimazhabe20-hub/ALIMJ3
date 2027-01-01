@@ -237,6 +237,7 @@ from telegram.ext import ContextTypes
 # Auto-split part 2: voice_ai_handler
 async def voice_ai_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """ویس/صوت ورودی کاربر → متن → جواب AI (و در صورت تمایل ویس خروجی)."""
+    import re
     # Imported lazily to avoid a circular import with messages.py compatibility facade.
     from bot.handlers.messages import (
         _send_ai_answer, _send_ai_voice, _ask_ai_with_typing, _apply_voice_chat_flags,
@@ -272,7 +273,7 @@ async def voice_ai_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             data = bytes(await tg_file.download_as_bytearray())
             filename, mime = "voice.ogg", "audio/ogg"
         elif msg.audio:
-            # فایل music/audio (نه ویس مکالمه) — از متادیتا استفاده کن، STT روی آهنگ اجرا نکن
+            # فایل music/audio — ربات واقعاً «گوش می‌دهد»: متادیتا + AudD + متن
             try:
                 from bot.services.music_recognize import (
                     parse_audio_display_title,
@@ -280,40 +281,56 @@ async def voice_ai_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     wants_lyrics,
                     fetch_lyrics,
                     format_song_card,
+                    identify_and_lyrics,
                 )
+                tg_file = await msg.audio.get_file()
+                data = bytes(await tg_file.download_as_bytearray())
+                filename = msg.audio.file_name or "audio.mp3"
+                mime = msg.audio.mime_type or "audio/mpeg"
+
                 meta = parse_audio_display_title(
                     getattr(msg.audio, "title", None) or "",
                     getattr(msg.audio, "performer", None) or "",
                 )
                 if not meta.get("title"):
-                    # عنوان خالی → از نام فایل
                     fn = (msg.audio.file_name or "").rsplit(".", 1)[0].strip()
                     if fn:
                         meta = parse_audio_display_title(fn, "")
-                if meta.get("title") and chat_id:
-                    remember_song(chat_id, meta)
 
-                want_ly = wants_lyrics(caption) or not caption
-                # بدون کپشن هم کارت شناسایی + تلاش برای متن
-                notice = await msg.reply_text(
-                    "🎵 در حال پیدا کردن متن آهنگ..." if want_ly else "🎵 آهنگ دریافت شد..."
-                )
+                notice = await msg.reply_text("🎧 در حال گوش دادن به آهنگ...")
                 try:
-                    lyrics = None
-                    if want_ly and meta.get("title"):
-                        lyrics = fetch_lyrics(meta.get("artist") or "", meta.get("title") or "")
+                    card = None
+                    # ۱) اگر متادیتا داریم → متن
                     if meta.get("title"):
+                        if chat_id:
+                            remember_song(chat_id, meta)
+                        lyrics = fetch_lyrics(meta.get("artist") or "", meta.get("title") or "")
                         card = format_song_card(meta, lyrics)
-                        await msg.reply_text(card)
-                        if not lyrics:
-                            await msg.reply_text(
-                                "اگر متن پیدا نشد، بنویس:\n"
-                                f"خواننده {meta.get('artist') or '…'} آهنگ {meta.get('title')}"
+                    # ۲) اگر متادیتا ضعیف/بدون متن → AudD روی خود صدا
+                    if (not meta.get("title")) or (card and "پیدا نشد" in card):
+                        try:
+                            audd_card = identify_and_lyrics(
+                                data,
+                                filename=filename,
+                                mime=mime,
+                                want_lyrics=True,
+                                chat_id=chat_id,
                             )
+                            if audd_card and "پیدا نشد" not in audd_card:
+                                card = audd_card
+                        except Exception as _audd_exc:
+                            from bot.logger import logger as _lg
+                            _lg.debug("audd listen failed: %s", _audd_exc)
+
+                    if card:
+                        await msg.reply_text(card)
+                        # ذخیره برای AI تا در ادامه مکالمه بداند چه آهنگی شنیده
+                        if context.user_data is not None:
+                            context.user_data["last_heard_song"] = card[:1500]
                     else:
                         await msg.reply_text(
-                            "🎵 فایل صوتی دریافت شد.\n"
-                            "برای متن بنویس: «متن آهنگ» یا نام خواننده و عنوان."
+                            "🎵 فایل آهنگ را شنیدم ولی شناسایی کامل نشد.\n"
+                            "نام خواننده و عنوان را بنویس تا متن را پیدا کنم."
                         )
                 finally:
                     try:
@@ -324,7 +341,6 @@ async def voice_ai_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             except Exception as _song_meta_exc:
                 from bot.logger import logger as _lg
                 _lg.warning("audio music path failed: %s", _song_meta_exc)
-                # اگر مسیر موزیک شکست خورد، به STT عمومی سقوط نکن برای audio
                 try:
                     await msg.reply_text(
                         "🎵 فایل آهنگ دریافت شد.\nبرای متن بنویس: «متن آهنگ» یا «متنس بفرست»"
@@ -354,20 +370,55 @@ async def voice_ai_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         # اگر STT برای فایل موسیقی چیزی نفهمید ولی عنوان داشت، همان را نگه دار
         if not transcript:
-            if msg.audio and (getattr(msg.audio, "title", None) or getattr(msg.audio, "file_name", None)):
-                title = getattr(msg.audio, "title", None) or msg.audio.file_name
-                await msg.reply_text(
-                    f"🎵 فایل آهنگ دریافت شد: {title}\n"
-                    "برای متن بنویس: «متن آهنگ» یا «متنس بفرست»"
-                )
-                return
             await msg.reply_text("❌ چیزی از ویس متوجه نشدم. دوباره واضح‌تر بفرست.")
+            return
+
+        # اگر خروجی STT شبیه نویز موسیقی است → مسیر «گوش دادن به آهنگ»
+        _tr_compact = re.sub(r"\s+", " ", (transcript or "")).strip()
+        _music_noise = bool(
+            re.fullmatch(r"(?:موسیقی\s*){2,}", _tr_compact)
+            or re.fullmatch(r"(?:music\s*){2,}", _tr_compact, re.I)
+            or (len(set(_tr_compact.split())) <= 2 and "موسیقی" in _tr_compact)
+        )
+        if _music_noise and msg.voice:
+            notice2 = await msg.reply_text("🎧 به نظر می‌رسد این یک آهنگ است؛ در حال شناسایی...")
+            try:
+                from bot.services.music_recognize import identify_and_lyrics
+                card = identify_and_lyrics(
+                    data,
+                    filename=filename,
+                    mime=mime,
+                    want_lyrics=True,
+                    chat_id=chat_id,
+                )
+                await msg.reply_text(card)
+                if context.user_data is not None:
+                    context.user_data["last_heard_song"] = (card or "")[:1500]
+            except Exception as _mexc:
+                await msg.reply_text(
+                    "این صدا بیشتر شبیه موسیقی بود ولی شناسایی نشد.\n"
+                    "فایل را به‌صورت Audio بفرست یا نام آهنگ را بنویس."
+                )
+                from bot.logger import logger as _lg
+                _lg.debug("voice-as-music failed: %s", _mexc)
+            finally:
+                try:
+                    await notice2.delete()
+                except Exception:
+                    pass
             return
 
         # اگر کپشن داشت به متن اضافه کن
         user_text = transcript
         if caption:
             user_text = caption + "\n\n(متن ویس): " + transcript
+        # اگر قبلاً آهنگی شنیده شده، به AI زمینه بده
+        if context.user_data and context.user_data.get("last_heard_song"):
+            user_text = (
+                user_text
+                + "\n\n[آخرین آهنگی که ربات شنیده]\n"
+                + str(context.user_data.get("last_heard_song"))[:800]
+            )
 
         await msg.reply_text("📝 شنیدم:\n" + transcript)
 
