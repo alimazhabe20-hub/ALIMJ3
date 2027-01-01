@@ -34,6 +34,39 @@ _LAST_SONG_TTL = 30 * 60  # 30 دقیقه
 _LYRICS_CACHE: dict[str, tuple[float, str, str]] = {}
 _LYRICS_CACHE_TTL = 45 * 60
 
+# آخرین متن آهنگ هر چت (برای «ترجمه‌ش کن» بدون تکرار متن)
+_LAST_LYRICS: dict[int, tuple[float, str, dict]] = {}
+_LAST_LYRICS_TTL = 45 * 60
+
+
+def remember_lyrics(chat_id: int | None, lyrics: str, meta: dict | None = None) -> None:
+    """ذخیره آخرین متن آهنگ برای ترجمه بعدی در همان چت."""
+    if not chat_id:
+        return
+    body = (lyrics or "").strip()
+    if len(body) < 15:
+        return
+    _LAST_LYRICS[int(chat_id)] = (time.time(), body, dict(meta or {}))
+    if len(_LAST_LYRICS) > 3000:
+        cutoff = time.time() - _LAST_LYRICS_TTL
+        for k, (ts, _, _) in list(_LAST_LYRICS.items()):
+            if ts < cutoff:
+                _LAST_LYRICS.pop(k, None)
+
+
+def get_last_lyrics(chat_id: int | None) -> dict | None:
+    """برمی‌گرداند {lyrics, meta} یا None."""
+    if not chat_id:
+        return None
+    item = _LAST_LYRICS.get(int(chat_id))
+    if not item:
+        return None
+    ts, body, meta = item
+    if time.time() - ts > _LAST_LYRICS_TTL:
+        _LAST_LYRICS.pop(int(chat_id), None)
+        return None
+    return {"lyrics": body, "meta": meta or {}}
+
 
 def store_lyrics_for_translate(card_text: str, lyrics_en: str, *, header: str = "") -> str:
     """ذخیره هدر + lyrics کامل برای دکمه ترجمه. برمی‌گرداند key."""
@@ -1044,7 +1077,7 @@ def extract_lyrics_block(message_text: str) -> str:
     """استخراج بخش متن ترانه از خروجی identify_and_lyrics / format_song_card."""
     s = str(message_text or "")
     m = re.search(
-        r"(?:📝\s*متن(?:\s*/\s*زیرنویس)?\s*:?\s*)([\s\S]+)$",
+        r"(?:📝\s*متن(?:\s*/\s*زیرنویس)?(?:\s*\([^)]*\))?\s*:?\s*)([\s\S]+)$",
         s,
     )
     if m:
@@ -1053,3 +1086,27 @@ def extract_lyrics_block(message_text: str) -> str:
             return ""
         return body
     return ""
+
+
+def wants_lyrics_translate(text: str) -> bool:
+    """درخواست ترجمه متن آهنگ قبلی (ترجمه‌ش / فارسیش کن / ...)."""
+    t = _norm_fa_music(text)
+    t = re.sub(r"\s+", " ", t).strip()
+    if not t:
+        return False
+    # ترجمه عمومی بدون اشاره به «آن/ش/متن/آهنگ» را رد نکن اگر خیلی کوتاه و واضح است
+    return bool(
+        re.search(
+            r"(?:"
+            r"ترجم(?:ه|ه‌ش|ه‌شو|ه‌اش|ه‌اشو)|"
+            r"فارسی(?:‌ش|‌شو|ش|شو)?\s*(?:کن|بده|بفرست)|"
+            r"به\s*فارسی\s*(?:ترجم|کن|بده|بفرست)|"
+            r"translate"
+            r")",
+            t,
+            re.I,
+        )
+    ) and (
+        bool(re.search(r"(?:ش|شو|اش|این|متن|آهنگ|ترانه|lyric|بالا|قبلی|همین)", t, re.I))
+        or len(t) <= 40  # «ترجمه فارسیش بده» کوتاه است
+    )
