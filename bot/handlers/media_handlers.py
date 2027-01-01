@@ -272,41 +272,66 @@ async def voice_ai_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             data = bytes(await tg_file.download_as_bytearray())
             filename, mime = "voice.ogg", "audio/ogg"
         elif msg.audio:
-            tg_file = await msg.audio.get_file()
-            data = bytes(await tg_file.download_as_bytearray())
-            filename = msg.audio.file_name or "audio.mp3"
-            mime = msg.audio.mime_type or "audio/mpeg"
-            # ذخیره عنوان/خواننده از متادیتای تلگرام برای «متن این آهنگ» بعدی
+            # فایل music/audio (نه ویس مکالمه) — از متادیتا استفاده کن، STT روی آهنگ اجرا نکن
             try:
                 from bot.services.music_recognize import (
                     parse_audio_display_title,
                     remember_song,
                     wants_lyrics,
-                    identify_and_lyrics,
+                    fetch_lyrics,
+                    format_song_card,
                 )
                 meta = parse_audio_display_title(
                     getattr(msg.audio, "title", None) or "",
                     getattr(msg.audio, "performer", None) or "",
                 )
+                if not meta.get("title"):
+                    # عنوان خالی → از نام فایل
+                    fn = (msg.audio.file_name or "").rsplit(".", 1)[0].strip()
+                    if fn:
+                        meta = parse_audio_display_title(fn, "")
                 if meta.get("title") and chat_id:
                     remember_song(chat_id, meta)
-                # اگر کپشن صریحاً متن آهنگ خواسته، مستقیم lyrics بده
-                if wants_lyrics(caption) and meta.get("title"):
-                    notice = await msg.reply_text("🎵 در حال پیدا کردن متن آهنگ...")
-                    try:
-                        from bot.services.music_recognize import fetch_lyrics, format_song_card
+
+                want_ly = wants_lyrics(caption) or not caption
+                # بدون کپشن هم کارت شناسایی + تلاش برای متن
+                notice = await msg.reply_text(
+                    "🎵 در حال پیدا کردن متن آهنگ..." if want_ly else "🎵 آهنگ دریافت شد..."
+                )
+                try:
+                    lyrics = None
+                    if want_ly and meta.get("title"):
                         lyrics = fetch_lyrics(meta.get("artist") or "", meta.get("title") or "")
+                    if meta.get("title"):
                         card = format_song_card(meta, lyrics)
                         await msg.reply_text(card)
-                    finally:
-                        try:
-                            await notice.delete()
-                        except Exception:
-                            pass
-                    return
+                        if not lyrics:
+                            await msg.reply_text(
+                                "اگر متن پیدا نشد، بنویس:\n"
+                                f"خواننده {meta.get('artist') or '…'} آهنگ {meta.get('title')}"
+                            )
+                    else:
+                        await msg.reply_text(
+                            "🎵 فایل صوتی دریافت شد.\n"
+                            "برای متن بنویس: «متن آهنگ» یا نام خواننده و عنوان."
+                        )
+                finally:
+                    try:
+                        await notice.delete()
+                    except Exception:
+                        pass
+                return
             except Exception as _song_meta_exc:
                 from bot.logger import logger as _lg
-                _lg.debug("audio meta remember failed: %s", _song_meta_exc)
+                _lg.warning("audio music path failed: %s", _song_meta_exc)
+                # اگر مسیر موزیک شکست خورد، به STT عمومی سقوط نکن برای audio
+                try:
+                    await msg.reply_text(
+                        "🎵 فایل آهنگ دریافت شد.\nبرای متن بنویس: «متن آهنگ» یا «متنس بفرست»"
+                    )
+                except Exception:
+                    pass
+                return
         elif msg.video_note:
             # دایره ویدیویی — فقط صدا را نداریم؛ رد می‌کنیم یا download full
             await msg.reply_text("لطفاً ویس معمولی بفرست (نه ویدیو نوت).")
