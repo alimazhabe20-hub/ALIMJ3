@@ -380,6 +380,57 @@ def fetch_lyrics_genius(artist: str, title: str) -> Optional[str]:
     return None
 
 
+def fetch_lyrics_lrclib_title_only(title: str) -> Optional[str]:
+    """جستجوی فقط با عنوان — برای آهنگ‌های کلاسیک با خوانندهٔ کمترمعروف."""
+    title = (title or "").strip()
+    if not title or len(title) < 2:
+        return None
+    try:
+        q = urllib.parse.urlencode({"q": title})
+        search = _http_json(f"https://lrclib.net/api/search?{q}", timeout=20)
+        if not isinstance(search, list) or not search:
+            return None
+        title_l = title.lower()
+        ranked = []
+        for item in search:
+            if not isinstance(item, dict):
+                continue
+            tn = str(item.get("trackName") or item.get("name") or "").lower()
+            score = 0
+            if tn == title_l:
+                score += 3
+            elif title_l in tn or tn in title_l:
+                score += 2
+            elif title_l[:10] and title_l[:10] in tn:
+                score += 1
+            else:
+                continue
+            body = item.get("plainLyrics") or item.get("syncedLyrics")
+            if body and str(body).strip():
+                b = str(body).strip()
+                # امتیاز دوم: متن بلندتر معمولاً نسخه کامل‌تر/سنتی‌تر است
+                ranked.append((score + 2, len(b), b))
+                continue
+            tid = item.get("id")
+            if tid:
+                try:
+                    full = _http_json(f"https://lrclib.net/api/get/{tid}", timeout=15)
+                    if isinstance(full, dict):
+                        body = full.get("plainLyrics") or full.get("syncedLyrics") or ""
+                        if str(body).strip():
+                            b = str(body).strip()
+                            ranked.append((score + 1, len(b), b))
+                except Exception:
+                    pass
+        if not ranked:
+            return None
+        ranked.sort(key=lambda x: (-x[0], -x[1]))
+        return ranked[0][2]
+    except Exception as exp:
+        logger.warning("lrclib title-only failed: %s", exp)
+        return None
+
+
 def fetch_lyrics(artist: str, title: str) -> Optional[str]:
     artist = (artist or "").strip()
     title = (title or "").strip()
@@ -392,18 +443,23 @@ def fetch_lyrics(artist: str, title: str) -> Optional[str]:
         lyrics = fetch_lyrics_ovh(artist, title)
         if lyrics:
             return lyrics
-    # بدون هنرمند فقط اگر عنوان خیلی خاص باشد (نه I'm Yours و مشابه)
-    common = {
+    # عنوان‌های خیلی پرتکرار را بدون هنرمند برنگردان (جلوگیری از متن اشتباه)
+    ambiguous = {
         "i'm yours", "im yours", "i am yours", "hello", "stay", "sorry",
         "perfect", "someone like you", "shape of you", "believer",
+        "baby", "love", "home", "heaven", "angel",
     }
-    if not artist and title.lower().strip() not in common:
-        lyrics = fetch_lyrics_lrclib("", title)
+    title_l = title.lower().strip()
+    # اگر هنرمند نادر بود و متن پیدا نشد → برای عنوان‌های غیرمبهم، متن استاندارد عنوان
+    if title_l not in ambiguous:
+        lyrics = fetch_lyrics_lrclib_title_only(title)
         if lyrics:
             return lyrics
-        lyrics = fetch_lyrics_ovh("", title)
-        if lyrics:
-            return lyrics
+        if not artist:
+            lyrics = fetch_lyrics_ovh("Various Artists", title)
+            if lyrics:
+                return lyrics
+    # Genius فقط برای لاگ/کشف؛ متن کامل نمی‌دهد
     fetch_lyrics_genius(artist, title)
     return None
 
