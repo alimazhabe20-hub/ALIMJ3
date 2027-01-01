@@ -409,10 +409,16 @@ def fetch_lyrics(artist: str, title: str) -> Optional[str]:
 
 
 def _norm_fa_music(text: str) -> str:
+    # normalize colloquial Persian music-related typos before matching
     t = str(text or "").strip().replace("ي", "ی").replace("ك", "ک")
     t = t.replace("اهنگ", "آهنگ")
+    t = t.replace("آهنگ", "آهنگ")  # noop keep
     t = t.replace("زیر نویس", "زیرنویس")
     t = t.replace("زیر‌نویس", "زیرنویس")
+    # متنس / متنش / متنشو → شکل یکسان برای تشخیص درخواست متن
+    t = re.sub(r"متن\s*س\b", "متنش", t)
+    t = t.replace("متنس", "متنش").replace("متن‌ش", "متنش").replace("متن شو", "متنشو")
+    t = re.sub(r"\bربات\s*آهنگ\b", "متن آهنگ", t)
     return t
 
 
@@ -452,11 +458,12 @@ def wants_lyrics(text: str) -> bool:
     return bool(
         re.search(
             r"(?:"
-            r"متن\s*آهنگ|متن\s*ترانه|"
+            r"متن\s*آهنگ|متن\s*ترانه|متن\s*این\s*آهنگ|"
             r"زیرنویس(?:ش|شو)?|زیر\s*نویس|"
             r"subtitle|captions?|lyrics|lyric|"
-            r"متنشو|متن\s*شو|"
-            r"lyric\s*این|متن\s*این\s*آهنگ|"
+            r"متنشو|متنش|متن\s*شو|"
+            r"متنش\s*(?:بفرست|بده|رو|را)?|"
+            r"lyric\s*این|متن\s*این\s*(?:آهنگ|ترانه)|"
             r"(?:متن|بده|بفرست|چی(?:ه)?|چیست)\s*ترانه|ترانه\s*(?:رو|را)?\s*(?:بده|بفرست|بگو)|"
             r"خواننده\s+.+?\s+آهنگ\s+.+"
             r")",
@@ -472,21 +479,30 @@ def wants_previous_lyrics(text: str) -> bool:
     # خرید/لینک کالا را هرگز به مسیر آهنگ نبر
     if re.search(r"(?:لینک(?:ش|شو)?\s*بفرست|خرید|عروسک|کالا|محصول|دیجی\s*کالا|ترب|اینترنت\s*بگرد)", t, re.I):
         return False
+    # درخواست کوتاه برای متنِ همان آهنگ قبلی/فورواردشده
+    if re.fullmatch(
+        r"(?:متن(?:ش|شو)?|زیرنویس(?:ش|شو)?|lyrics?)(?:\s*(?:بفرست|بده|رو|را))?",
+        t,
+        re.I,
+    ):
+        return True
     return bool(
         re.search(
             r"(?:"
             r"زیرنویس(?:ش|شو)?|"
             r"متن(?:ش|شو)?\s*(?:آهنگ|ترانه)|"
+            r"متن\s*این\s*(?:آهنگ|ترانه)|"
             r"(?:آهنگ|ویس|صدا)\s*(?:بالا|قبلی|همین)|"
             r"بالایی|قبلی"
             r").*(?:آهنگ|ترانه|زیرنویس|متن\s*آهنگ|lyric)|"
-            r"(?:متن\s*آهنگ|زیرنویس|lyric).*(?:بالا|قبلی|همین|آهنگ)",
+            r"(?:متن\s*آهنگ|زیرنویس|lyric).*(?:بالا|قبلی|همین|آهنگ)|"
+            r"متنش\s*(?:بفرست|بده)",
             t,
             re.I,
         )
     ) or (
         wants_lyrics(t)
-        and bool(re.search(r"بالا|قبلی|همین|زیرنویسشو|متنشو", t, re.I))
+        and bool(re.search(r"بالا|قبلی|همین|زیرنویسشو|متنشو|متنش|این\s*آهنگ", t, re.I))
     )
 
 
@@ -882,6 +898,39 @@ def identify_and_lyrics(
 
 
 
+def parse_audio_display_title(title: str, performer: str = "") -> dict:
+    """استخراج artist/title از متادیتای تلگرام (audio.title / audio.performer).
+
+    نمونه‌ها:
+      title='Leleh Shilya (Silent Night) - …', performer=''
+      title='Silent Night', performer='Leleh Shilya'
+    """
+    title = (title or "").strip()
+    performer = (performer or "").strip()
+    artist, song = performer, title
+    if title:
+        # Artist (Song title)
+        m = re.match(r"^(.{2,60}?)\s*[\(\[「](.{1,80}?)[\)\]」]\s*(?:[-–—].*)?$", title)
+        if m:
+            artist = artist or m.group(1).strip()
+            song = m.group(2).strip()
+        else:
+            # Artist - Song
+            m = re.match(r"^(.{2,50}?)\s*[-–—]\s*(.{2,80})$", title)
+            if m and not performer:
+                left, right = m.group(1).strip(), m.group(2).strip()
+                # اگر سمت چپ کوتاه‌تر شبیه خواننده است
+                if len(left.split()) <= 4:
+                    artist, song = left, right
+    if not song and title:
+        song = title
+    return {
+        "artist": artist or "",
+        "title": song or title or "",
+        "source": "telegram-audio-meta",
+    }
+
+
 def lyrics_for_query(text: str, *, chat_id: int | None = None) -> Optional[str]:
     """جستجوی متن با نام خواننده/آهنگ یا آخرین آهنگ چت."""
     t = _norm_fa_music(text)
@@ -901,8 +950,8 @@ def lyrics_for_query(text: str, *, chat_id: int | None = None) -> Optional[str]:
                 remember_song(chat_id, meta)
             return format_song_card(meta, lyrics)
 
-    # دوم: آخرین آهنگ همین چت
-    if chat_id and wants_lyrics(t):
+    # دوم: آخرین آهنگ همین چت (متن این آهنگ / متنش بفرست / زیرنویسش)
+    if chat_id and (wants_lyrics(t) or wants_previous_lyrics(t)):
         last = get_last_song(chat_id)
         if last and last.get("title"):
             lyrics = fetch_lyrics(last.get("artist") or "", last.get("title") or "")
