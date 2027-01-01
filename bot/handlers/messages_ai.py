@@ -134,6 +134,61 @@ async def _handle_special_ai_intents(update, context, user_id, text: str) -> boo
             except Exception as _exc:
                 logger.debug("%s: %s", __name__, _exc)
         return True
+    # متن/زیرنویس آهنگ (قبل از AI عمومی — از متادیتای فایل فورواردشده یا نام)
+    try:
+        from bot.services.music_recognize import (
+            wants_lyrics,
+            wants_previous_lyrics,
+            lyrics_for_query,
+            extract_lyrics_block,
+            store_lyrics_for_translate,
+        )
+        if wants_lyrics(text) or wants_previous_lyrics(text):
+            chat_id = update.effective_chat.id if update.effective_chat else None
+            # اگر ریپلای به پیام صوتی/آهنگ باشد، متادیتا را از همان پیام بگیر
+            try:
+                reply = update.message.reply_to_message if update.message else None
+                if reply and (reply.audio or reply.voice or reply.document):
+                    from bot.services.music_recognize import (
+                        parse_audio_display_title,
+                        remember_song,
+                    )
+                    if reply.audio:
+                        meta = parse_audio_display_title(
+                            reply.audio.title or "",
+                            reply.audio.performer or "",
+                        )
+                        if meta.get("title") and chat_id:
+                            remember_song(chat_id, meta)
+            except Exception as _meta_exc:
+                logger.debug("lyrics reply meta: %s", _meta_exc)
+
+            notice = await update.message.reply_text("🎵 در حال پیدا کردن متن آهنگ...")
+            try:
+                card = lyrics_for_query(text, chat_id=chat_id)
+                if card:
+                    try:
+                        ly = extract_lyrics_block(str(card))
+                        key = store_lyrics_for_translate(str(card), ly) if ly else ""
+                    except Exception:
+                        key = ""
+                    await update.message.reply_text(card)
+                    return True
+                await update.message.reply_text(
+                    "🎵 برای متن آهنگ یکی از این‌ها را بفرست:\n"
+                    "• فایل صوتی/آهنگ را فوروارد کن، بعد بنویس «متن آهنگ» یا «متنس بفرست»\n"
+                    "• یا بنویس: خواننده … آهنگ …\n"
+                    "مثال: خواننده Leleh Shilya آهنگ Silent Night"
+                )
+            finally:
+                try:
+                    await notice.delete()
+                except Exception:
+                    pass
+            return True
+    except Exception as _ly_exc:
+        logger.warning("private lyrics path failed: %s", _ly_exc)
+
     # موسیقی
     if re.search(r"(موسیقی|آهنگ|music)\s*بساز|(بساز|تولید)\s*(موسیقی|آهنگ|افکت)", text, re.I):
         notice = await update.message.reply_text("🎵 در حال ساخت موسیقی...")

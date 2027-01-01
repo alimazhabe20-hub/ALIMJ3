@@ -264,6 +264,7 @@ async def voice_ai_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
     msg = update.message
     caption = (msg.caption or "").strip()
+    chat_id = update.effective_chat.id if update.effective_chat else None
 
     try:
         if msg.voice:
@@ -275,6 +276,37 @@ async def voice_ai_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             data = bytes(await tg_file.download_as_bytearray())
             filename = msg.audio.file_name or "audio.mp3"
             mime = msg.audio.mime_type or "audio/mpeg"
+            # ذخیره عنوان/خواننده از متادیتای تلگرام برای «متن این آهنگ» بعدی
+            try:
+                from bot.services.music_recognize import (
+                    parse_audio_display_title,
+                    remember_song,
+                    wants_lyrics,
+                    identify_and_lyrics,
+                )
+                meta = parse_audio_display_title(
+                    getattr(msg.audio, "title", None) or "",
+                    getattr(msg.audio, "performer", None) or "",
+                )
+                if meta.get("title") and chat_id:
+                    remember_song(chat_id, meta)
+                # اگر کپشن صریحاً متن آهنگ خواسته، مستقیم lyrics بده
+                if wants_lyrics(caption) and meta.get("title"):
+                    notice = await msg.reply_text("🎵 در حال پیدا کردن متن آهنگ...")
+                    try:
+                        from bot.services.music_recognize import fetch_lyrics, format_song_card
+                        lyrics = fetch_lyrics(meta.get("artist") or "", meta.get("title") or "")
+                        card = format_song_card(meta, lyrics)
+                        await msg.reply_text(card)
+                    finally:
+                        try:
+                            await notice.delete()
+                        except Exception:
+                            pass
+                    return
+            except Exception as _song_meta_exc:
+                from bot.logger import logger as _lg
+                _lg.debug("audio meta remember failed: %s", _song_meta_exc)
         elif msg.video_note:
             # دایره ویدیویی — فقط صدا را نداریم؛ رد می‌کنیم یا download full
             await msg.reply_text("لطفاً ویس معمولی بفرست (نه ویدیو نوت).")
@@ -295,7 +327,15 @@ async def voice_ai_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             except Exception:
                 pass
 
+        # اگر STT برای فایل موسیقی چیزی نفهمید ولی عنوان داشت، همان را نگه دار
         if not transcript:
+            if msg.audio and (getattr(msg.audio, "title", None) or getattr(msg.audio, "file_name", None)):
+                title = getattr(msg.audio, "title", None) or msg.audio.file_name
+                await msg.reply_text(
+                    f"🎵 فایل آهنگ دریافت شد: {title}\n"
+                    "برای متن بنویس: «متن آهنگ» یا «متنس بفرست»"
+                )
+                return
             await msg.reply_text("❌ چیزی از ویس متوجه نشدم. دوباره واضح‌تر بفرست.")
             return
 
