@@ -405,11 +405,31 @@ def fetch_lyrics_lrclib_title_only(title: str) -> Optional[str]:
                 score += 1
             else:
                 continue
+            def _body_bonus(text: str) -> int:
+                low = text.lower()
+                bonus = 0
+                # نشانه‌های متن سنتی/کامل برای کارول و آهنگ‌های کلاسیک
+                for phrase in (
+                    "orient are",
+                    "traverse afar",
+                    "field and fountain",
+                    "holy night",
+                    "all is calm",
+                    "round yon",
+                    "mother and child",
+                    "glory to",
+                ):
+                    if phrase in low:
+                        bonus += 3
+                # نسخه‌های رپ/ریمیکس معمولاً کوتاه‌تر یا کلمات مدرن دارند
+                if "diamond" in low and "rings" in low:
+                    bonus -= 4
+                return bonus
+
             body = item.get("plainLyrics") or item.get("syncedLyrics")
             if body and str(body).strip():
                 b = str(body).strip()
-                # امتیاز دوم: متن بلندتر معمولاً نسخه کامل‌تر/سنتی‌تر است
-                ranked.append((score + 2, len(b), b))
+                ranked.append((score + 2 + _body_bonus(b), len(b), b))
                 continue
             tid = item.get("id")
             if tid:
@@ -419,7 +439,7 @@ def fetch_lyrics_lrclib_title_only(title: str) -> Optional[str]:
                         body = full.get("plainLyrics") or full.get("syncedLyrics") or ""
                         if str(body).strip():
                             b = str(body).strip()
-                            ranked.append((score + 1, len(b), b))
+                            ranked.append((score + 1 + _body_bonus(b), len(b), b))
                 except Exception:
                     pass
         if not ranked:
@@ -669,15 +689,19 @@ def format_song_card(meta: dict, lyrics: Optional[str] = None) -> str:
     if lyrics:
         body = lyrics.strip()
         lines.append("────────────")
-        lines.append("📝 متن / زیرنویس:")
+        # اگر از متادیتای تلگرام آمده و خواننده کمیاب است، شفاف بگو متن استاندارد عنوان است
+        if str(meta.get("source") or "").startswith("telegram-audio-meta"):
+            lines.append("📝 متن / زیرنویس (نسخهٔ رایج عنوان):")
+        else:
+            lines.append("📝 متن / زیرنویس:")
         lines.append(body)
     else:
         lines.append("────────────")
-        lines.append("📝 متن مطمئن برای این هنرمند+عنوان پیدا نشد.")
+        lines.append("📝 متن برای این ترکیب هنرمند+عنوان در پایگاه پیدا نشد.")
         lines.append(
-            "اگر خواننده اشتباه است (رایج برای عنوان‌های پرتکرار)، بنویس:\n"
-            "خواننده Jason Mraz آهنگ I'm Yours\n"
-            "یا: خواننده Isabel LaRosa آهنگ I'm Yours"
+            "می‌توانی دقیق‌تر بنویسی:\n"
+            f"خواننده {artist} آهنگ {title}\n"
+            "یا فقط عنوان آهنگ را بفرست."
         )
     return "\n".join(lines)
 

@@ -350,6 +350,79 @@ def _profile_summary(user_id: int = 0) -> str:
     return profile_text(user_id, first_name)
 
 
+def _tool_song_lyrics(
+    artist: str = "",
+    title: str = "",
+    query: str = "",
+    user_id: int = 0,
+) -> str:
+    """شناسایی/متن آهنگ برای AI — از نام یا آخرین آهنگ چت."""
+    from bot.services.music_recognize import (
+        lyrics_for_query,
+        fetch_lyrics,
+        format_song_card,
+        get_last_song,
+        remember_song,
+        parse_artist_title,
+    )
+
+    artist = (artist or "").strip()
+    title = (title or "").strip()
+    query = (query or "").strip()
+    chat_id = int(user_id or 0) or None
+
+    if artist or title:
+        if not title and query:
+            title = query
+        lyrics = fetch_lyrics(artist, title)
+        meta = {
+            "artist": artist or "—",
+            "title": title or query or "—",
+            "source": "ai-tool-lyrics",
+        }
+        if chat_id and title:
+            remember_song(chat_id, meta)
+        return format_song_card(meta, lyrics)
+
+    if query:
+        card = lyrics_for_query(query, chat_id=chat_id)
+        if card:
+            return card
+        parsed = parse_artist_title(query)
+        if parsed:
+            a, t = parsed
+            lyrics = fetch_lyrics(a, t)
+            meta = {"artist": a or "—", "title": t, "source": "ai-tool-lyrics"}
+            if chat_id and t:
+                remember_song(chat_id, meta)
+            return format_song_card(meta, lyrics)
+
+    if chat_id:
+        last = get_last_song(chat_id)
+        if last and last.get("title"):
+            lyrics = fetch_lyrics(last.get("artist") or "", last.get("title") or "")
+            return format_song_card(last, lyrics)
+
+    return (
+        "برای پیدا کردن متن آهنگ، نام خواننده و عنوان را بفرست "
+        "(مثال: خواننده Tla Malkeh آهنگ We Three Kings) "
+        "یا اول فایل آهنگ را بفرست و بعد بگو «متن آهنگ»."
+    )
+
+
+def _tool_last_song(user_id: int = 0) -> str:
+    from bot.services.music_recognize import get_last_song, fetch_lyrics, format_song_card
+
+    chat_id = int(user_id or 0)
+    if not chat_id:
+        return "شناسه کاربر مشخص نیست."
+    last = get_last_song(chat_id)
+    if not last or not last.get("title"):
+        return "هنوز آهنگی در این گفتگو شناسایی/ذخیره نشده است. یک فایل آهنگ بفرست یا نام آهنگ را بنویس."
+    lyrics = fetch_lyrics(last.get("artist") or "", last.get("title") or "")
+    return format_song_card(last, lyrics)
+
+
 # ── ثبت پیش‌فرض ─────────────────────────────────────────────────────────────
 
 
@@ -939,6 +1012,44 @@ def _register_builtin_tools() -> None:
         handler=_profile_summary,
         keywords=[r"پروفایل"],
     )
+    register_tool(
+        name="song_lyrics",
+        description=(
+            "پیدا کردن متن/زیرنویس آهنگ و اطلاعات هنرمند+عنوان. "
+            "وقتی کاربر متن آهنگ، lyrics، زیرنویس، یا نام آهنگ/خواننده می‌خواهد از این ابزار استفاده کن. "
+            "اگر فایل آهنگ قبلاً فرستاده شده و فقط می‌گوید «متن آهنگ»/«متنس»، بدون نام هم صدا بزن."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "artist": {"type": "string", "description": "نام خواننده/هنرمند"},
+                "title": {"type": "string", "description": "عنوان آهنگ"},
+                "query": {
+                    "type": "string",
+                    "description": "عبارت آزاد مثل «خواننده X آهنگ Y» یا فقط عنوان",
+                },
+            },
+        },
+        handler=_tool_song_lyrics,
+        keywords=[
+            r"متن\s*آهنگ",
+            r"متن\s*ترانه",
+            r"زیرنویس",
+            r"lyrics?",
+            r"متنس",
+            r"متنش",
+            r"این\s*آهنگ",
+            r"اسم\s*آهنگ",
+            r"چه\s*آهنگی",
+        ],
+    )
+    register_tool(
+        name="last_recognized_song",
+        description="آخرین آهنگی که در این گفتگو از فایل صوتی یا نام شناسایی شده را با متن برمی‌گرداند.",
+        parameters={"type": "object", "properties": {}},
+        handler=_tool_last_song,
+        keywords=[r"همین\s*آهنگ", r"آهنگ\s*قبلی", r"آخرین\s*آهنگ"],
+    )
 
 
 def _run_workflow_tool(steps, user_id=0):
@@ -999,6 +1110,51 @@ register_tool(
 )
 
 _register_builtin_tools()
+
+# ابزارهای موسیقی همیشه ثبت شوند (حتی اگر _register_builtin_tools زود return کند)
+try:
+    if "song_lyrics" not in _REGISTRY:
+        register_tool(
+            name="song_lyrics",
+            description=(
+                "پیدا کردن متن/زیرنویس آهنگ و اطلاعات هنرمند+عنوان. "
+                "وقتی کاربر متن آهنگ، lyrics، زیرنویس، یا نام آهنگ/خواننده می‌خواهد از این ابزار استفاده کن. "
+                "اگر فایل آهنگ قبلاً فرستاده شده و فقط می‌گوید «متن آهنگ»/«متنس»، بدون نام هم صدا بزن."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "artist": {"type": "string", "description": "نام خواننده/هنرمند"},
+                    "title": {"type": "string", "description": "عنوان آهنگ"},
+                    "query": {
+                        "type": "string",
+                        "description": "عبارت آزاد مثل «خواننده X آهنگ Y» یا فقط عنوان",
+                    },
+                },
+            },
+            handler=_tool_song_lyrics,
+            keywords=[
+                r"متن\s*آهنگ",
+                r"متن\s*ترانه",
+                r"زیرنویس",
+                r"lyrics?",
+                r"متنس",
+                r"متنش",
+                r"این\s*آهنگ",
+                r"اسم\s*آهنگ",
+                r"چه\s*آهنگی",
+            ],
+        )
+    if "last_recognized_song" not in _REGISTRY:
+        register_tool(
+            name="last_recognized_song",
+            description="آخرین آهنگی که در این گفتگو از فایل صوتی یا نام شناسایی شده را با متن برمی‌گرداند.",
+            parameters={"type": "object", "properties": {}},
+            handler=_tool_last_song,
+            keywords=[r"همین\s*آهنگ", r"آهنگ\s*قبلی", r"آخرین\s*آهنگ"],
+        )
+except Exception:
+    pass
 
 def _provider_health() -> str:
     from bot.services.ai_runtime import provider_health_snapshot
