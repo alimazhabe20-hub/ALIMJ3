@@ -327,6 +327,24 @@ async def voice_ai_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         # ذخیره برای AI تا در ادامه مکالمه بداند چه آهنگی شنیده
                         if context.user_data is not None:
                             context.user_data["last_heard_song"] = card[:1500]
+                        try:
+                            from bot.services.music_recognize import (
+                                extract_lyrics_block,
+                                remember_lyrics,
+                                store_lyrics_for_translate,
+                            )
+                            ly = extract_lyrics_block(card)
+                            if ly:
+                                remember_lyrics(
+                                    chat_id,
+                                    ly,
+                                    meta if isinstance(meta, dict) else {},
+                                )
+                                store_lyrics_for_translate(card, ly)
+                                if context.user_data is not None:
+                                    context.user_data["last_lyrics_en"] = ly[:8000]
+                        except Exception:
+                            pass
                     else:
                         await msg.reply_text(
                             "🎵 فایل آهنگ را شنیدم ولی شناسایی کامل نشد.\n"

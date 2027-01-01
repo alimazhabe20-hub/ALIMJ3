@@ -211,6 +211,77 @@ async def _handle_special_ai_intents(update, context, user_id, text: str) -> boo
             except Exception as _exc:
                 logger.debug("%s: %s", __name__, _exc)
         return True
+    # ترجمه متن آهنگ قبلی («ترجمه فارسیش بده»)
+    try:
+        from bot.services.music_recognize import (
+            wants_lyrics_translate,
+            get_last_lyrics,
+            extract_lyrics_block,
+            remember_lyrics,
+        )
+        if wants_lyrics_translate(text):
+            chat_id = update.effective_chat.id if update.effective_chat else None
+            body = ""
+            header = ""
+            packed = get_last_lyrics(chat_id) if chat_id else None
+            if packed and packed.get("lyrics"):
+                body = packed["lyrics"]
+                meta = packed.get("meta") or {}
+                if meta.get("title"):
+                    header = f"{meta.get('artist') or ''} — {meta.get('title')}".strip(" —")
+            if not body and context.user_data:
+                body = (context.user_data.get("last_lyrics_en") or "").strip()
+                if not body and context.user_data.get("last_heard_song"):
+                    body = extract_lyrics_block(str(context.user_data.get("last_heard_song")))
+            if not body and update.message and update.message.reply_to_message:
+                body = extract_lyrics_block(update.message.reply_to_message.text or "")
+            if body and len(body) >= 15:
+                notice = await update.message.reply_text("🌐 در حال ترجمه متن آهنگ...")
+                try:
+                    prompt = (
+                        "تو مترجم ترانه هستی. این lyrics را کامل به فارسی محاوره‌ای، طبیعی و آهنگین ترجمه کن.\n"
+                        "قوانین:\n"
+                        "1) کل متن را ترجمه کن، خلاصه نکن\n"
+                        "2) فارسی روان و شاعرانه\n"
+                        "3) بدون توضیح اضافه؛ فقط ترجمه\n"
+                        "4) ساختار بندها را حفظ کن\n\n"
+                        + (f"آهنگ: {header}\n\n" if header else "")
+                        + "متن:\n"
+                        + body[:8000]
+                    )
+                    translated, _prov = await _ask_ai_with_typing(
+                        update, context, user_id, prompt
+                    )
+                    out = (translated or "").strip()
+                    out = re.sub(
+                        r"^(?:ترجمه(?:\s*فارسی)?|persian\s*translation)\s*:?\s*",
+                        "",
+                        out,
+                        flags=re.I,
+                    ).strip()
+                    if out:
+                        title = "🌐 ترجمه فارسی" + (f" — {header}" if header else "")
+                        await update.message.reply_text(f"{title}\n────────────\n{out}")
+                        return True
+                except Exception as _tr_exc:
+                    logger.warning("lyrics translate failed: %s", _tr_exc)
+                finally:
+                    try:
+                        await notice.delete()
+                    except Exception:
+                        pass
+                await update.message.reply_text(
+                    "⚠️ ترجمه متن آهنگ الان در دسترس نبود. دوباره امتحان کن."
+                )
+                return True
+            await update.message.reply_text(
+                "هنوز متن آهنگی در این گفتگو ندارم تا ترجمه کنم.\n"
+                "اول فایل آهنگ را بفرست (یا «متن آهنگ» بخواه)، بعد بگو «ترجمه‌ش کن»."
+            )
+            return True
+    except Exception as _tr_path_exc:
+        logger.debug("lyrics translate path: %s", _tr_path_exc)
+
     # متن/زیرنویس آهنگ (قبل از AI عمومی — از متادیتای فایل فورواردشده یا نام)
     try:
         from bot.services.music_recognize import (
@@ -221,6 +292,7 @@ async def _handle_special_ai_intents(update, context, user_id, text: str) -> boo
             store_lyrics_for_translate,
             parse_audio_display_title,
             remember_song,
+            remember_lyrics,
         )
         if wants_lyrics(text) or wants_previous_lyrics(text):
             chat_id = update.effective_chat.id if update.effective_chat else None
@@ -242,7 +314,12 @@ async def _handle_special_ai_intents(update, context, user_id, text: str) -> boo
                 if card:
                     try:
                         ly = extract_lyrics_block(str(card))
-                        store_lyrics_for_translate(str(card), ly) if ly else ""
+                        if ly:
+                            store_lyrics_for_translate(str(card), ly)
+                            remember_lyrics(chat_id, ly)
+                            if context.user_data is not None:
+                                context.user_data["last_lyrics_en"] = ly[:8000]
+                                context.user_data["last_heard_song"] = str(card)[:1500]
                     except Exception:
                         pass
                     await update.message.reply_text(card)
